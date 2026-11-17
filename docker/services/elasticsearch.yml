@@ -1,10 +1,10 @@
 services:
   elasticsearch:
-    image: phpbox/elasticsearch:${ELASTICSEARCH_TAG:-7.17.25}
+    image: phpbox/elasticsearch:${ELASTICSEARCH_TAG:-7.17.25}${SEARCH_PLUGINS_ID:-}
     build:
       dockerfile_inline: |
         FROM elasticsearch:${ELASTICSEARCH_TAG:-7.17.25}
-        RUN bin/elasticsearch-plugin install --batch analysis-icu analysis-phonetic
+        RUN bin/elasticsearch-plugin install --batch ${SEARCH_PLUGINS:-analysis-icu analysis-phonetic}
     environment:
       discovery.type: single-node
       xpack.security.enabled: "false"

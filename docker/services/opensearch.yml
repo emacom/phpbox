@@ -1,10 +1,10 @@
 services:
   opensearch:
-    image: phpbox/opensearch:${OPENSEARCH_TAG:-2.19.1}
+    image: phpbox/opensearch:${OPENSEARCH_TAG:-2.19.1}${SEARCH_PLUGINS_ID:-}
     build:
       dockerfile_inline: |
         FROM opensearchproject/opensearch:${OPENSEARCH_TAG:-2.19.1}
-        RUN bin/opensearch-plugin install --batch analysis-icu analysis-phonetic
+        RUN bin/opensearch-plugin install --batch ${SEARCH_PLUGINS:-analysis-icu analysis-phonetic}
     environment:
       discovery.type: single-node
       cluster.routing.allocation.disk.threshold_enabled: "false"

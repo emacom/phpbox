@@ -48,8 +48,8 @@
 | `create` | `load_platform` → `parse_options` → `p_resolve` → `init_env` → `save_env` → `box_up` → `p_install` → `take_snapshot` → `print_info` |
 | `clone` | `load_platform` → `parse_options` → `init_env` → `git clone` → `p_clone_detect` → `save_env` → `write_ssh_override` → `box_up` → `p_project_install` |
 | `add` | `load_platform` → `parse_options` → `init_env` with `CODE_DIR` → `p_clone_detect` → `save_env` → `write_ssh_override` → `box_up` → `p_project_install` without `vendor/` → `run_hooks post-start` |
-| `db-import` | `load_env` → `strip_patterns` → `box_up` → `dump_decompress` + `dump_fix` + `dump_strip` + `db_load` → `p_after_import` → `run_hooks post-import` → `take_snapshot` |
-| `service` | `load_env` → `add_service` / `remove_service` → `save_env` → `box_up --remove-orphans` → `p_service_changed` → `run_hooks post-service-change` |
+| `db-import` | `load_env` → `strip_patterns` → `box_up` → `dump_decompress` + `dump_fix` + `dump_strip` + `db_load` (skipped by `--configure-only`) → `run_hooks post-load` → `p_after_import` → `run_hooks post-import` → `take_snapshot` |
+| `service` | `load_env` → `add_service` / `remove_service` → `save_env` → `box_up --remove-orphans` → `p_service_changed` → `run_hooks post-service-change`. `disable` / `enable`: `service_toggle` → `DISABLED_SERVICES` → `save_env` |
 | `copy` | `load_env` of the source → `box_up` → `db_dump` → `init_env` of the target → `rsync` of the source `WWW_DIR` → `save_env` → `box_up` → `db_load` → `p_rehost` → `take_snapshot` |
 | `reset` | `load_env` → `box_up` → `db_load` from the snapshot → `rsync` of files, except `project` → `p_clear_cache` |
 | `start` / `stop` | `load_env` → `box_up` → `run_hooks post-start` / `box_down` |

@@ -149,6 +149,26 @@ eq "run_hooks without hook files does nothing" "$(php_run() { echo called; }; lo
 check_fails "a failing hook stops" bash -c "source '$ROOT_DIR/phpbox'; php_run() { cat >/dev/null; return 1; }; load_env ext; run_hooks post-import"
 
 section "Services of a box"
+eq "service disable removes the container and saves DISABLED_SERVICES" "$(
+  compose() { case "$*" in "config --services") printf 'php\nworker\n' ;; *) echo "compose $*" > "$TMP/compose-call" ;; esac; }; box_running() { return 1; }
+  cmd_service disable ext worker >/dev/null; cat "$TMP/compose-call"; load_env ext; echo "$DISABLED_SERVICES"
+)" "compose rm -sf worker
+worker"
+eq "compose gives a disabled service an inactive profile" "$(
+  PATH="$TMP/fakebin:$PATH"; load_env ext; compose config >/dev/null; cat "$PHPBOX_BOXES_DIR/ext/.compose-disabled.yml"
+)" "services:
+  worker:
+    profiles: [\"phpbox-disabled\"]"
+check_fails "service disable of a core container fails" bash -c "source '$ROOT_DIR/phpbox'; cmd_service disable ext php"
+check_fails "service disable of an unknown service fails" bash -c "source '$ROOT_DIR/phpbox'; compose() { echo php; }; cmd_service disable ext nope"
+eq "service enable starts a running box and clears the list" "$(
+  box_running() { return 0; }; box_up() { echo "up $*"; }
+  cmd_service enable ext worker | grep -v '✔\|→'; load_env ext; echo "[$DISABLED_SERVICES]"; ls -A "$PHPBOX_BOXES_DIR/ext" | grep -c compose-disabled
+)" "up 
+[]
+0"
+check_fails "service enable of a service that is not disabled fails" bash -c "source '$ROOT_DIR/phpbox'; cmd_service enable ext worker"
+eq "stop and remove take down containers of disabled services too" "$(compose() { echo "$*"; }; shared_network() { :; }; load_env ext; box_down)" "--profile * down --remove-orphans"
 eq "remove_service drops the service with its tag" "$(SERVICES="redis:7.4-alpine node opensearch"; remove_service redis; echo "$SERVICES")" "node opensearch"
 eq "service add saves SERVICES, applies them and runs the platform hook" "$(
   box_up() { echo "up $*"; }; run_hooks() { echo "hook $*"; }; p_service_changed() { echo "platform $*"; }
@@ -180,7 +200,28 @@ eq "info --json reads a compose ps array too" "$(
   cmd_info ext --json | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d["containers"][0]["service"], d["status"])'
 )" "db stopped"
 eq "capabilities lists the features" "$(cmd_capabilities | python3 -I -c 'import json, sys; print(" ".join(json.load(sys.stdin)["capabilities"]))')" \
-  "add db-import-strip hooks info-json list-json nginx-includes project-config service"
+  "add admin-path db-import-configure-only db-import-strip hooks hooks-post-load info-json info-volumes list-json nginx-includes platforms-json project-config search-plugins service service-disable"
+eq "capabilities lists platforms with strip groups, services and shared addresses" "$(cmd_capabilities | python3 -I -c 'import json, sys
+d = json.load(sys.stdin); p = {x["name"]: x for x in d["platforms"]}
+print(p["mageos"]["title"], " ".join(p["magento"]["strip_groups"]["quotes"]), p["symfony"]["strip_groups"], "redis" in d["services"], d["shared"]["mailpit"])')" \
+  "Mage-OS quote quote_* {} True https://mailpit.localhost"
+eq "info --json gives volumes, shared addresses and disabled services" "$(
+  docker() { case "$*" in "volume ls"*) echo phpbox-ext_db ;; run*) echo "12M /v/phpbox-ext_db" ;; esac; }; PATH="$TMP/fakebin:$PATH"; export FAKE_PS='[]'
+  cmd_info ext --json | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d["volumes"], d["shared"]["phpmyadmin"].startswith("https://phpmyadmin.localhost/?server="), d["disabled_services"])'
+)" "[{'name': 'phpbox-ext_db', 'size': '12M'}] True []"
+
+section "Search plugins"
+eq "the built-in plugin list keeps the image tag" "$(search_plugins_id)" ""
+eq "the built-in list in another order keeps the image tag" "$(SEARCH_PLUGINS="analysis-phonetic  analysis-icu"; search_plugins_id)" ""
+eq "an empty list keeps the image tag" "$(SEARCH_PLUGINS=""; search_plugins_id)" ""
+contains "another list gets its own image tag" "$(SEARCH_PLUGINS="analysis-icu analysis-phonetic analysis-stempel"; search_plugins_id)" "-"
+eq "the same list in another order gets the same tag" \
+  "$(SEARCH_PLUGINS="analysis-stempel analysis-icu"; search_plugins_id)" "$(SEARCH_PLUGINS="analysis-icu analysis-stempel"; search_plugins_id)"
+eq "a box without SEARCH_PLUGINS gets the built-in list, not phpbox.conf" \
+  "$(SEARCH_PLUGINS="analysis-stempel"; load_env roundtrip; echo "$SEARCH_PLUGINS")" "analysis-icu analysis-phonetic"
+for f in opensearch elasticsearch; do
+  contains "docker/services/$f.yml installs SEARCH_PLUGINS into a tagged image" "$(cat "$ROOT_DIR/docker/services/$f.yml")" '${SEARCH_PLUGINS_ID:-}'
+done
 
 section "Database dumps (strip)"
 eq "strip_patterns expands Magento groups and keeps tables" "$(load_platform magento; strip_patterns "@sessions @quotes custom_*")" "session,quote,quote_*,custom_*"
@@ -191,6 +232,46 @@ eq "dump_strip drops single-line, multi-line and column-list INSERTs of matching
   $'CREATE TABLE `session` (id int);\nINSERT INTO `quotes_x` VALUES (1);\nINSERT INTO `core_config_data` VALUES (1);'
 eq "dump_strip without patterns passes the dump" "$(dump_strip "" <<<"$DUMP")" "$DUMP"
 check_fails "db-import with an unknown option fails" bash -c "source '$ROOT_DIR/phpbox'; cmd_db_import ext /dev/null --nope"
+check_fails "db-import --configure-only refuses a dump" bash -c "source '$ROOT_DIR/phpbox'; cmd_db_import ext /dev/null --configure-only"
+echo "INSERT INTO t VALUES (1);" > "$TMP/dump.sql"
+eval "orig_$(declare -f load_platform)"
+mock_import() {
+  load_platform() { orig_load_platform "$@"; p_after_import() { echo configure; }; }
+  box_up() { :; }; db_load() { cat >/dev/null; echo load; }; run_hooks() { echo "hook $1"; }
+  take_snapshot() { echo snapshot; }; print_info() { :; }
+}
+eq "db-import loads the dump, runs post-load, configures, runs post-import and snapshots" "$(
+  mock_import; cmd_db_import ext "$TMP/dump.sql" | grep -v '✔\|→'
+)" "load
+hook post-load
+configure
+hook post-import
+snapshot"
+eq "db-import --configure-only skips the dump" "$(
+  mock_import; cmd_db_import ext --configure-only | grep -v '✔\|→'
+)" "hook post-load
+configure
+hook post-import
+snapshot"
+contains "a failed configuration points to --configure-only" "$(
+  mock_import; load_platform() { orig_load_platform "$@"; p_after_import() { return 1; }; }; (cmd_db_import ext --configure-only) 2>&1
+)" "phpbox db-import ext --configure-only"
+
+section "Magento"
+eq "a box without ADMIN_PATH keeps admin, not phpbox.conf" "$(ADMIN_PATH=backend; load_env roundtrip; echo "$ADMIN_PATH")" "admin"
+eq "ADMIN_PATH sets the Magento admin path" "$(ADMIN_PATH=backend; load_platform magento; echo "$P_ADMIN_PATH")" "backend"
+printf "<?php\nreturn [\n  'backend' => [\n    'frontName' => 'panel_1'\n  ],\n];\n" > "$TMP/env.php"
+eq "_mage_env_frontname reads app/etc/env.php" "$(load_platform magento; _mage_env_frontname "$TMP/env.php")" "panel_1"
+eq "_mage_env_frontname without the file prints nothing" "$(load_platform magento; _mage_env_frontname "$TMP/none.php")" ""
+eq "_mage_store_hosts rewrites every website and store, even when queries read stdin" "$(
+  load_platform magento; NAME=hosts SHOP_HOST=hosts.localhost; mkdir -p "$PHPBOX_BOXES_DIR/hosts/nginx"
+  db_exec() { if [[ "$*" == *SELECT* ]]; then printf 'websites\t1\tbase\nstores\t2\tde_store\n'; else cat >/dev/null; echo "$*" | grep -o "scope = '[a-z]*' AND scope_id = [0-9]*"; fi; }
+  _mage_store_hosts ""; cat "$PHPBOX_BOXES_DIR/hosts/nginx/run_code.map"
+)" "scope = 'websites' AND scope_id = 1
+scope = 'stores' AND scope_id = 2
+base.hosts.localhost base;
+de-store.hosts.localhost de_store;"
+contains "the php image runs without Xdebug" "$(cat "$ROOT_DIR/docker/compose.yml")" 'XDEBUG_MODE: "off"'
 
 section "nginx"
 for f in "$ROOT_DIR"/platforms/*/nginx.conf; do
@@ -224,6 +305,13 @@ eq "latest compares versions with a v prefix" \
 LOCK='{"packages": [{"name": "magento/product-community-edition", "version": "2.4.6-p3", "require": {"php": "~8.1.0||~8.2.0"}}]}'
 eq "composer.lock gives version and PHP" "$(versions_query lock resolve <<<"$LOCK")" "2.4.6-p3 8.2 2.4.6-p3 -"
 eq "config.platform.php wins in composer.lock" "$(versions_query lock resolve 8.1.27 <<<"$LOCK")" "2.4.6-p3 8.1 2.4.6-p3 -"
+LOCK_MIN='{"packages": [{"name": "mage-os/product-minimal-edition", "version": "3.6.0", "require": {"php": "~8.3.0||~8.4.0"}, "extra": {"magento_version": "2.4.9"}}]}'
+eq "mage-os/product-minimal-edition gives the Magento base from extra" "$(versions_query lock resolve <<<"$LOCK_MIN")" "3.6.0 8.4 2.4.9 -"
+LOCK_CAP='{"packages": [{"name": "mage-os/product-minimal-edition", "version": "3.6.0", "require": {"php": "~8.3.0||~8.4.0||~8.5.0"}, "extra": {"magento_version": "2.4.9"}},
+  {"name": "vendor/module", "version": "1.0.0", "require": {"php": "~8.3.0||~8.4.0"}}, {"name": "vendor/old", "version": "1.0.0", "require": {"php": "~7.2.0"}}]}'
+eq "composer.lock packages narrow the PHP of the product, unsatisfiable ones are ignored" "$(versions_query lock resolve <<<"$LOCK_CAP")" "3.6.0 8.4 2.4.9 -"
+eq "a range with an upper bound" "$(versions_query project resolve <<<'{"require": {"php": ">=8.1 <8.4"}}')" "8.3"
+eq "a range with an upper patch bound" "$(versions_query project resolve <<<'{"require": {"php": ">=7.4, <8.4.5"}}')" "8.4"
 LOCK_FW='{"packages": [{"name": "magento/framework", "version": "103.0.7-p3", "require": {"php": "~8.1.0||~8.2.0||~8.3.0"}}]}'
 eq "magento/framework 103.0.7 maps to 2.4.7" "$(versions_query lock resolve <<<"$LOCK_FW")" "103.0.7-p3 8.3 2.4.7-p3 -"
 eq "composer.json require.php" "$(versions_query project resolve <<<'{"require": {"php": ">=8.1"}}')" "8.5"
