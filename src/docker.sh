@@ -12,6 +12,7 @@ compose() {
   done
   [[ -f "$BOXES_DIR/$NAME/varnish.vcl" ]] && vcl="$BOXES_DIR/$NAME/varnish.vcl"
   mkdir -p "$BOXES_DIR/$NAME/nginx"
+  write_app_nginx
   if [[ -n "${DISABLED_SERVICES:-}" ]]; then
     f="$BOXES_DIR/$NAME/.compose-disabled.yml"
     { echo "services:"; for s in $DISABLED_SERVICES; do printf '  %s:\n    profiles: ["phpbox-disabled"]\n' "$s"; done; } > "$f"
@@ -35,6 +36,25 @@ search_plugins_id() {
   list=$(sorted_words "$SEARCH_PLUGINS")
   [[ -z "$list" || "$list" == "$(sorted_words "$SEARCH_PLUGINS_BUILTIN")" ]] && return 0
   printf -- '-%s\n' "$(printf '%s' "$list" | sha1sum | cut -c1-8)"
+}
+
+# Write boxes/<name>/nginx/app.inc: an include of <code>/.phpbox/nginx.conf, else of the project file P_NGINX_APP (e.g. nginx.conf.sample) when it exists.
+write_app_nginx() {
+  local f="$BOXES_DIR/$NAME/nginx/app.inc" line=""
+  if [[ -f "$WWW_DIR/.phpbox/nginx.conf" ]]; then
+    line="include /var/www/html/.phpbox/nginx.conf;"
+  elif [[ -n "${P_NGINX_APP:-}" ]]; then
+    line="include /var/www/html/${P_NGINX_APP%?}[${P_NGINX_APP: -1}];"
+  fi
+  [[ -f "$f" && "$(cat "$f")" == "$line" ]] || printf '%s\n' "$line" > "$f"
+}
+
+# Stop with the nginx error when the web container of the loaded box does not run or rejects its configuration.
+web_check() {
+  local out
+  out=$(compose exec -T web nginx -t 2>&1) && return 0
+  compose ps -q --status running web 2>/dev/null | grep -q . || out=$(compose logs --no-log-prefix --tail 5 web 2>&1)
+  die "nginx of '$NAME' does not start, the shop would answer 502:"$'\n'"$out"
 }
 
 # Run a shell script from stdin in the php container as the host user; commands in it get no stdin: php_run [-e K=V...]
@@ -78,13 +98,16 @@ shared_network() {
   done
 }
 
-# Start the loaded box: tools, certificate, shared containers, box containers, network links.
+# Start the loaded box: tools, certificate, shared containers, box containers, network links; BOX_WAIT=0 returns once php runs, before search and queues are healthy.
 box_up() {
+  local wait=(--wait)
+  [[ "${BOX_WAIT:-1}" == 0 ]] && wait=()
   ensure_tools
   ensure_cert
   shared_up
-  compose up -d --wait "$@"
+  compose up -d "${wait[@]}" "$@"
   shared_network connect
+  web_check
 }
 
 # Stop the loaded box and remove its containers; volumes stay.

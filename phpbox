@@ -63,7 +63,8 @@ phpbox — local PHP shops and apps on Docker, with snapshots
   copy <source> <name>                 copy an environment with its current database
   snapshot <name>                      current state becomes the new reset point
   reset <name> [--db-only]             restore snapshot (cloned project: database only)
-  start|stop <name>                    start / stop one environment
+  start <name> [--wait]                start one environment (--wait: also search and queues healthy)
+  stop <name>                          stop one environment
   service add|remove <name> <svc>      add or remove a service and reconfigure the platform
   service disable|enable <name> <svc>  switch off / on another compose service of the box
   up|down                              start / stop phpbox (down remembers running environments)

@@ -4,12 +4,12 @@ services:
     ports:
       - "127.0.0.1:${RABBITMQ_PORT}:15672"
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
-      interval: 5s
-      timeout: 10s
-      retries: 30
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 5672 2>/dev/null || bash -c ': </dev/tcp/127.0.0.1/5672' 2>/dev/null"]
+      interval: 3s
+      timeout: 5s
+      retries: 60
 
   php:
     depends_on:
       rabbitmq:
-        condition: service_healthy
+        condition: service_started

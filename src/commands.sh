@@ -166,8 +166,21 @@ cmd_reset() {
   ok "Reset '$NAME' to state from $(cat "$snap/created_at" 2>/dev/null || echo snapshot)"
 }
 
-# Start a box: cmd_start <name>
-cmd_start() { load_env "${1:-}"; box_up; run_hooks post-start; print_info; }
+# Start a box; search and queue services finish starting in the background unless --wait: cmd_start <name> [--wait]
+cmd_start() {
+  local name="" wait=0 a
+  for a in "$@"; do
+    case "$a" in
+      --wait) wait=1 ;;
+      -*) die "Unknown option: $a" ;;
+      *) name="$a" ;;
+    esac
+  done
+  load_env "$name"
+  BOX_WAIT=$wait box_up
+  run_hooks post-start
+  print_info
+}
 
 # Add or remove a service of a box, apply it to the containers and let the platform reconfigure; disable and enable switch off any other compose service: cmd_service <add|remove|disable|enable> <name> <service[:tag]>
 cmd_service() {
@@ -249,7 +262,7 @@ cmd_up() {
     while read -r n; do
       [[ -f "$BOXES_DIR/$n/.env" ]] || continue
       log "Starting '$n'…"
-      ( load_env "$n"; box_up >/dev/null; run_hooks post-start ) </dev/null
+      ( load_env "$n"; BOX_WAIT=0 box_up >/dev/null; run_hooks post-start ) </dev/null
     done < "$UP_FILE"
     rm -f "$UP_FILE"
   fi
@@ -349,7 +362,7 @@ for line in sys.stdin:
         out["shared"][f[0]] = f[1]
 print(json.dumps(out))' \
     add admin-path db-import-configure-only db-import-strip hooks hooks-post-load info-json info-volumes list-json \
-    nginx-includes platforms-json project-config search-plugins service service-disable
+    nginx-includes platforms-json project-config search-plugins service service-disable start-wait
 }
 
 # Print the loaded box as JSON; the second argument is the output of compose ps --format json: box_json <running-projects> [containers-json]

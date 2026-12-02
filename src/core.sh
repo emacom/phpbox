@@ -83,6 +83,7 @@ load_platform() {
   PLATFORM_DIR="$ROOT/platforms/$1"
   P_COMPOSE=()
   P_NGINX_CONF="$PLATFORM_DIR/nginx.conf"
+  P_NGINX_APP=""
   P_ENV_KEYS=""
   P_CRON=""
   P_STRIP_GROUPS=""

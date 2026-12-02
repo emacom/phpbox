@@ -1,5 +1,6 @@
 # shellcheck shell=bash disable=SC2034
 P_NGINX_CONF="$ROOT/platforms/magento/nginx.conf"
+P_NGINX_APP="nginx.conf.sample"
 P_ENV_KEYS="MAGE_BASE SEARCH"
 P_ADMIN_PATH="${ADMIN_PATH:-admin}"
 P_CRON="bin/magento cron:run"

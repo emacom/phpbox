@@ -148,6 +148,17 @@ eq "run_hooks runs the project hook, then the box hook, in php with the event" "
 eq "run_hooks without hook files does nothing" "$(php_run() { echo called; }; load_env ext; run_hooks post-start)" ""
 check_fails "a failing hook stops" bash -c "source '$ROOT_DIR/phpbox'; php_run() { cat >/dev/null; return 1; }; load_env ext; run_hooks post-import"
 
+eq "sendmail_path has -t, required by Symfony Mailer" "$(grep -c 'mailpit sendmail -t ' "$ROOT_DIR/docker/php.ini")" "1"
+
+eq "rabbitmq healthcheck does not start an Erlang CLI" "$(grep -c 'rabbitmq-diagnostics' "$ROOT_DIR/docker/services/rabbitmq.yml")" "0"
+
+eq "opensearch image drops bundled plugins, shell variables escaped for compose" "$(grep -c 'opensearch-plugin list); do case "\$\$keep"' "$ROOT_DIR/docker/services/opensearch.yml")" "1"
+
+eq "app.inc includes the project nginx.conf.sample" "$(load_env ext; P_NGINX_APP=nginx.conf.sample; write_app_nginx; cat "$PHPBOX_BOXES_DIR/ext/nginx/app.inc")" "include /var/www/html/nginx.conf.sampl[e];"
+eq ".phpbox/nginx.conf replaces nginx.conf.sample" "$(load_env ext; touch "$WWW_DIR/.phpbox/nginx.conf"; P_NGINX_APP=nginx.conf.sample; write_app_nginx; cat "$PHPBOX_BOXES_DIR/ext/nginx/app.inc"; rm -f "$WWW_DIR/.phpbox/nginx.conf")" "include /var/www/html/.phpbox/nginx.conf;"
+eq "app.inc is empty without P_NGINX_APP" "$(load_env ext; P_NGINX_APP=; write_app_nginx; cat "$PHPBOX_BOXES_DIR/ext/nginx/app.inc")" ""
+check_fails "web_check stops when nginx rejects its configuration" bash -c "source '$ROOT_DIR/phpbox'; compose() { case \"\$*\" in *'nginx -t'*) echo 'duplicate location'; return 1 ;; *) echo running ;; esac; }; load_env ext; web_check"
+
 section "Services of a box"
 eq "service disable removes the container and saves DISABLED_SERVICES" "$(
   compose() { case "$*" in "config --services") printf 'php\nworker\n' ;; *) echo "compose $*" > "$TMP/compose-call" ;; esac; }; box_running() { return 1; }
@@ -168,6 +179,13 @@ eq "service enable starts a running box and clears the list" "$(
 []
 0"
 check_fails "service enable of a service that is not disabled fails" bash -c "source '$ROOT_DIR/phpbox'; cmd_service enable ext worker"
+eq "start does not wait for slow services" "$(box_up() { echo "wait=${BOX_WAIT:-1}"; }; run_hooks() { :; }; print_info() { :; }; cmd_start ext)" "wait=0"
+eq "start --wait waits for every healthcheck" "$(box_up() { echo "wait=${BOX_WAIT:-1}"; }; run_hooks() { :; }; print_info() { :; }; cmd_start ext --wait)" "wait=1"
+eq "box_up passes --wait unless BOX_WAIT=0" "$(compose() { echo "$*"; }; web_check() { :; }; ensure_tools() { :; }; ensure_cert() { :; }; shared_up() { :; }; shared_network() { :; }; load_env ext; box_up; BOX_WAIT=0 box_up)" "up -d --wait
+up -d"
+for s in opensearch elasticsearch rabbitmq; do
+  eq "php does not wait for a healthy $s" "$(grep -A3 '^  php:' "$ROOT_DIR/docker/services/$s.yml" | grep -c service_started)" "1"
+done
 eq "stop and remove take down containers of disabled services too" "$(compose() { echo "$*"; }; shared_network() { :; }; load_env ext; box_down)" "--profile * down --remove-orphans"
 eq "remove_service drops the service with its tag" "$(SERVICES="redis:7.4-alpine node opensearch"; remove_service redis; echo "$SERVICES")" "node opensearch"
 eq "service add saves SERVICES, applies them and runs the platform hook" "$(
@@ -200,7 +218,7 @@ eq "info --json reads a compose ps array too" "$(
   cmd_info ext --json | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d["containers"][0]["service"], d["status"])'
 )" "db stopped"
 eq "capabilities lists the features" "$(cmd_capabilities | python3 -I -c 'import json, sys; print(" ".join(json.load(sys.stdin)["capabilities"]))')" \
-  "add admin-path db-import-configure-only db-import-strip hooks hooks-post-load info-json info-volumes list-json nginx-includes platforms-json project-config search-plugins service service-disable"
+  "add admin-path db-import-configure-only db-import-strip hooks hooks-post-load info-json info-volumes list-json nginx-includes platforms-json project-config search-plugins service service-disable start-wait"
 eq "capabilities lists platforms with strip groups, services and shared addresses" "$(cmd_capabilities | python3 -I -c 'import json, sys
 d = json.load(sys.stdin); p = {x["name"]: x for x in d["platforms"]}
 print(p["mageos"]["title"], " ".join(p["magento"]["strip_groups"]["quotes"]), p["symfony"]["strip_groups"], "redis" in d["services"], d["shared"]["mailpit"])')" \

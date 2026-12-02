@@ -59,7 +59,8 @@ Addresses and credentials: `phpbox info <name>`.
 | `db-import <name> --configure-only` | Repeats the configuration of the loaded database (`post-load` hook, platform `p_after_import`, `post-import` hook, snapshot) without importing again, e.g. after a failed `setup:upgrade` |
 | `reset <name> [--db-only]` | Restores the database (and files) to the snapshot. Project from `clone`: database only |
 | `snapshot <name>` | The current state becomes the new reset point |
-| `start` / `stop <name>` | Start / stop |
+| `start <name> [--wait]` | Starts the box and returns once `db`, `php` and `web` run. Search engines and RabbitMQ finish starting in the background, see "Start". `--wait`: also wait until every service is healthy |
+| `stop <name>` | Stops the box, volumes stay |
 | `service add\|remove <name> <service[:tag]>` | Adds or removes a service, recreates the containers and lets the platform update its configuration (Magento `env.php`) |
 | `service disable\|enable <name> <service>` | Switches off or on another compose service of the box, e.g. one from `.phpbox/compose.yml`. See "Disabled services" |
 | `up` / `down` | Start / stop the whole phpbox. `down` frees the ports and remembers running environments, `up` resumes them |
@@ -96,8 +97,8 @@ SERVICES='opensearch:2.19.1 redis:7.4-alpine node:14-alpine'
 |---|---|---|---|
 | `redis` | `redis:${REDIS_TAG:-7.2-alpine}` | `redis` | No disk persistence |
 | `valkey` | `valkey/valkey:${VALKEY_TAG:-8.1-alpine}` | `valkey` | Redis replacement |
-| `rabbitmq` | `rabbitmq:${RABBITMQ_TAG:-3.13-management-alpine}` | `rabbitmq` | Panel at the address from `phpbox info` (`guest` / `guest`). Requires a `-management` tag |
-| `opensearch` | `phpbox/opensearch:${OPENSEARCH_TAG:-2.19.1}`, built from `opensearchproject/opensearch` | `search` | Disk watermarks disabled, plugins from `SEARCH_PLUGINS`. See "Search plugins" |
+| `rabbitmq` | `rabbitmq:${RABBITMQ_TAG:-3.13-management-alpine}` | `rabbitmq` | Panel at the address from `phpbox info` (`guest` / `guest`). Requires a `-management` tag. Healthcheck: AMQP port 5672 open (`nc`, or bash `/dev/tcp` in non-Alpine tags), because `rabbitmq-diagnostics` starts an Erlang VM that takes seconds and several CPU cores on every check |
+| `opensearch` | `phpbox/opensearch-slim:${OPENSEARCH_TAG:-2.19.1}`, built from `opensearchproject/opensearch` | `search` | Disk watermarks disabled. Bundled plugins (security, ML, k-NN, alerting, SQL…) removed, only `SEARCH_PLUGINS` installed: the node starts in about 60% of the time. OpenSearch 1.x keeps the performance analyzer, which its entrypoint requires. See "Search plugins" |
 | `elasticsearch` | `phpbox/elasticsearch:${ELASTICSEARCH_TAG:-7.17.25}`, built from `elasticsearch` | `search` | Disk watermarks disabled, plugins from `SEARCH_PLUGINS`. See "Search plugins" |
 | `memcached` | `memcached:${MEMCACHED_TAG:-1.6-alpine}` | `memcached` | 256 MB |
 | `cron` | image and volumes of the `php` service (`extends`) | — | Runs the platform `P_CRON` every 60 s |
@@ -117,10 +118,18 @@ SERVICES='opensearch:2.19.1 redis:7.4-alpine node:14-alpine'
 
 `compose()` in `src/docker.sh` merges the files in this order: `docker/compose.yml`, platform `P_COMPOSE`, one file per entry in `SERVICES`, `<code>/.phpbox/compose.yml` and `compose.*.yml`, `boxes/<name>/compose.yml` and `compose.*.yml`.
 
+### Start
+
+`start` and `up` do not wait for `opensearch`, `elasticsearch` and `rabbitmq`: `php` depends on them with `condition: service_started`.
+A box answers after a few seconds, while OpenSearch needs up to a minute to load its plugins.
+Until then, search and reindexing get a connection error; scripts that need the search engine run `phpbox start <name> --wait` first.
+`create`, `clone`, `add`, `db-import`, `copy`, `reset`, `snapshot` and `service add|remove` still wait for every healthcheck, because they run the platform installer or import right after the start.
+
 ### Search plugins
 
 `SEARCH_PLUGINS` lists the plugins installed into the `opensearch` and `elasticsearch` images, default `analysis-icu analysis-phonetic`.
-A list other than the default gets its own image tag with a suffix from the list, e.g. `phpbox/opensearch:2.19.1-247e0b29`, so boxes with different lists do not share an image.
+A bundled OpenSearch plugin that a project needs, e.g. `opensearch-knn`, goes on this list too; it is downloaded again on build.
+A list other than the default gets its own image tag with a suffix from the list, e.g. `phpbox/opensearch-slim:2.19.1-247e0b29`, so boxes with different lists do not share an image.
 The value from `phpbox.conf` goes to the box `.env` on `create`, `clone` and `add`. A box `.env` without the variable uses the default list.
 
 ```bash
@@ -182,13 +191,13 @@ boxes/.up                # boxes running before phpbox down
 
 | Container | Role |
 |---|---|
-| `web` | `nginx:stable-alpine`, configuration from `platforms/<p>/nginx.conf`, no host port |
+| `web` | `nginx:stable-alpine`, configuration from `platforms/<p>/nginx.conf`, no host port. Every start runs `nginx -t` and stops with the nginx error instead of leaving the shop at 502 |
 | `php` | `mmilewski/php-fpm:<PHP_VERSION>`, runs with the host UID/GID |
 | `loopback` | `alpine/socat` in the `php` network namespace. `127.0.0.1:HTTP_PORT` → `web:80`, `127.0.0.1:HTTPS_PORT` → `phpbox-proxy:443`, so the shop address works from the `php` container (WordPress cron, Action Scheduler, Magento self-calls) |
 | `db` | MariaDB, version matched to the platform. Database named after the box (`-` → `_`), user `shop` / `shop`. `copy` keeps the source database name |
 | services from `SERVICES` | Separate per environment, see "Services" |
 | `phpbox-proxy` | `nginx:stable-alpine` on `HTTP_PORT` and `HTTPS_PORT`, `<name>.localhost` and `*.<name>.localhost` → `phpbox-<name>-web-1`. Terminates TLS, the box receives HTTP with `X-Forwarded-Proto` |
-| `phpbox-mailpit` | One container for all environments. Receives mail from `mail()` (`mailpit sendmail` in `sendmail_path`). UI: `https://mailpit.localhost` or `MAILPIT_PORT` |
+| `phpbox-mailpit` | One container for all environments. Receives mail from `mail()` and sendmail transports (`mailpit sendmail -t` in `sendmail_path`; Symfony Mailer accepts only `-t` or `-bs`). UI: `https://mailpit.localhost` or `MAILPIT_PORT` |
 | `phpbox-phpmyadmin` | `phpmyadmin:5.2`, one container for all environments, attached to the `phpbox-<name>_default` network together with `phpbox-proxy`. UI: `https://phpmyadmin.localhost` or `PHPMYADMIN_PORT` |
 
 `phpbox-proxy`, `phpbox-mailpit` and `phpbox-phpmyadmin` form the `phpbox` compose project from `docker/shared.yml`. Code walkthrough: [docs/how-phpbox-works.md](docs/how-phpbox-works.md).
@@ -254,6 +263,7 @@ A project can keep its box settings in git, in `.phpbox/` of the code directory.
 | `.phpbox/compose.yml`, `.phpbox/compose.*.yml` | Extra services or overrides of the box compose project. Relative paths resolve against `docker/`, use `${WWW_DIR}` for project files |
 | `.phpbox/nginx/*.server.conf` | Included in the `server` block of the platform `nginx.conf`, e.g. redirects or extra locations |
 | `.phpbox/nginx/*.http.conf` | Included before the `server` block, e.g. `map` |
+| `.phpbox/nginx.conf` | Replaces the platform file of the project included in the `server` block (Magento: `nginx.conf.sample`), e.g. when `composer install` writes a sample nginx rejects. Applied by `phpbox start <name>` |
 | `.phpbox/hooks/<event>` | Hook script, see "Hooks" |
 
 `boxes/<name>/nginx/*.server.conf` and `*.http.conf` work the same way for one box.
