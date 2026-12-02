@@ -38,27 +38,48 @@ def php_range(lo, hi):
     return [p for p in PHP if minor(lo) <= minor(p) <= minor(hi)]
 
 
+def php_term(term):
+    """Image PHP versions satisfying one constraint term like ~8.2.0, ^8.1, >=7.4, <8.4 or *, None when unparsable."""
+    if term in ("*", ""):
+        return set(PHP)
+    m = re.match(r"(~|\^|>=|<=|>|<|==|=)?v?(\d+)\.(\d+)(?:\.(\d+))?", term)
+    if not m:
+        return None
+    op, lo, patch = m[1] or "", (int(m[2]), int(m[3])), int(m[4] or 0)
+    if op in ("", "=", "==") or op == "~" and m[4] is not None:
+        test = lambda pk: pk == lo
+    elif op in (">=", ">"):
+        test = lambda pk: pk >= lo
+    elif op == "<=":
+        test = lambda pk: pk <= lo
+    elif op == "<":
+        test = lambda pk: pk < lo or pk == lo and patch > 0
+    else:
+        test = lambda pk: pk >= lo and pk[0] == lo[0]
+    return {p for p in PHP if test(minor(p))}
+
+
 def php_constraint(c):
-    """Image PHP versions satisfying a composer constraint like ~8.2.0||~8.3.0."""
+    """Image PHP versions satisfying a composer constraint like ~8.2.0||~8.3.0 or >=8.1 <8.4."""
     out = set()
     for part in re.split(r"\|\|?", c or ""):
-        part = part.strip()
-        m = re.search(r"(\d+)\.(\d+)", part)
-        if not m:
-            continue
-        lo = (int(m[1]), int(m[2]))
-        exact = part.startswith("~") and part.count(".") >= 2 or part[0].isdigit()
-        for p in PHP:
-            pk = minor(p)
-            if exact:
-                ok = pk == lo
-            elif part.startswith(">="):
-                ok = pk >= lo
-            else:
-                ok = pk >= lo and pk[0] == lo[0]
-            if ok:
-                out.add(p)
+        allowed = None
+        for term in re.split(r"[\s,]+", part.strip()):
+            versions = php_term(term)
+            if versions is not None:
+                allowed = versions if allowed is None else allowed & versions
+        out |= allowed or set()
     return sorted(out, key=minor)
+
+
+def php_locked(lock, php):
+    """Narrow image PHP versions to those every package of a composer.lock allows; unsatisfiable constraints are ignored."""
+    for pkg in lock.get("packages", []):
+        c = pkg.get("require", {}).get("php")
+        allowed = php_constraint(c) if c else None
+        if allowed and set(php) & set(allowed):
+            php = [x for x in php if x in allowed]
+    return php
 
 
 def expand(entries):
@@ -103,7 +124,7 @@ def lock_magento(lock, platform_php):
     """Print version, php and Magento base version detected from a composer.lock."""
     pkgs = {p["name"]: p for p in lock.get("packages", [])}
     for name in ("magento/product-community-edition", "magento/product-enterprise-edition",
-                 "mage-os/product-community-edition"):
+                 "mage-os/product-community-edition", "mage-os/product-minimal-edition"):
         if name in pkgs:
             p = pkgs[name]
             base = p.get("extra", {}).get("magento_version") or p["version"]
@@ -116,7 +137,7 @@ def lock_magento(lock, platform_php):
         if not m:
             sys.exit(1)
         base = f"2.4.{m[1]}{m[2] or ''}"
-    php = php_constraint(p.get("require", {}).get("php"))
+    php = php_locked(lock, php_constraint(p.get("require", {}).get("php")))
     if platform_php and minor(platform_php) in [minor(x) for x in PHP]:
         php = [x for x in PHP if minor(x) == minor(platform_php)]
     if not php:

@@ -48,8 +48,8 @@
 | `create` | `load_platform` → `parse_options` → `p_resolve` → `init_env` → `save_env` → `box_up` → `p_install` → `take_snapshot` → `print_info` |
 | `clone` | `load_platform` → `parse_options` → `init_env` → `git clone` → `p_clone_detect` → `save_env` → `write_ssh_override` → `box_up` → `p_project_install` |
 | `add` | `load_platform` → `parse_options` → `init_env` with `CODE_DIR` → `p_clone_detect` → `save_env` → `write_ssh_override` → `box_up` → `p_project_install` without `vendor/` → `run_hooks post-start` |
-| `db-import` | `load_env` → `strip_patterns` → `box_up` → `dump_decompress` + `dump_fix` + `dump_strip` + `db_load` → `p_after_import` → `run_hooks post-import` → `take_snapshot` |
-| `service` | `load_env` → `add_service` / `remove_service` → `save_env` → `box_up --remove-orphans` → `p_service_changed` → `run_hooks post-service-change` |
+| `db-import` | `load_env` → `strip_patterns` → `box_up` → `dump_decompress` + `dump_fix` + `dump_strip` + `db_load` (skipped by `--configure-only`) → `run_hooks post-load` → `p_after_import` → `run_hooks post-import` → `take_snapshot` |
+| `service` | `load_env` → `add_service` / `remove_service` → `save_env` → `box_up --remove-orphans` → `p_service_changed` → `run_hooks post-service-change`. `disable` / `enable`: `service_toggle` → `DISABLED_SERVICES` → `save_env` |
 | `copy` | `load_env` of the source → `box_up` → `db_dump` → `init_env` of the target → `rsync` of the source `WWW_DIR` → `save_env` → `box_up` → `db_load` → `p_rehost` → `take_snapshot` |
 | `reset` | `load_env` → `box_up` → `db_load` from the snapshot → `rsync` of files, except `project` → `p_clear_cache` |
 | `start` / `stop` | `load_env` → `box_up` → `run_hooks post-start` / `box_down` |
@@ -64,7 +64,7 @@
 | 1 | `ensure_tools` | `cache/bin/{composer,wp,mailpit}`, `cache/bin/composer-2.2` for `COMPOSER_PHAR=composer-2.2`, mkcert, CA, `cache/certs/ca-bundle.pem`, certificates for `SHARED_HOSTS` |
 | 2 | `ensure_cert` | `cache/certs/<name>.pem` |
 | 3 | `shared_up` | `docker compose -p phpbox -f docker/shared.yml up -d` |
-| 4 | `compose up -d --wait` | Box containers from the files listed in "Box compose files" |
+| 4 | `compose up -d --wait` | Box containers from the files listed in "Box compose files". `BOX_WAIT=0` (`start`, `up`) drops `--wait`: compose still waits for `depends_on` with `service_healthy` (`db`, `redis`, `valkey`), not for search engines and RabbitMQ |
 | 5 | `shared_network connect` | Proxy and phpMyAdmin in the `phpbox-<name>_default` network |
 
 `shared_network` connects the shared containers to the box network. Boxes do not attach `web` or `db` to the shared `phpbox` network, because the `db` and `php` service names of different boxes would collide in Docker DNS.

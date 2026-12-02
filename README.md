@@ -56,10 +56,14 @@ Addresses and credentials: `phpbox info <name>`.
 | `add <platform> <path> [options]` | Existing project directory as a box, without copying it. Options as in `clone`, without `--branch`. See "Existing project directory" |
 | `copy <source> <name>` | Copy of an environment with its current database, new host and database port |
 | `db-import <name> <dump> [--strip "<list>"]` | Database import and configuration for the local environment, then snapshot. `--strip`: tables imported empty, see "Import without some tables" |
+| `db-import <name> --configure-only` | Repeats the configuration of the loaded database (`post-load` hook, platform `p_after_import`, `post-import` hook, snapshot) without importing again, e.g. after a failed `setup:upgrade` |
 | `reset <name> [--db-only]` | Restores the database (and files) to the snapshot. Project from `clone`: database only |
 | `snapshot <name>` | The current state becomes the new reset point |
-| `start` / `stop <name>` | Start / stop |
+| `start <name> [--wait]` | Starts the box and returns once `db`, `php` and `web` run. Search engines and RabbitMQ finish starting in the background, see "Start". `--wait`: also wait until every service is healthy |
+| `stop <name>` | Stops the box, volumes stay |
 | `service add\|remove <name> <service[:tag]>` | Adds or removes a service, recreates the containers and lets the platform update its configuration (Magento `env.php`) |
+| `service disable\|enable <name> <service>` | Switches off or on another compose service of the box, e.g. one from `.phpbox/compose.yml`. See "Disabled services" |
+| `stores <name> [--from <box>]` | Rewrites the store host maps of the box (Magento: `<code>.<name>.localhost` per website or store with its own base URL) and reloads nginx. Without `--from` from the box database, which also gets the new base URLs. `--from <box>`: the store codes of another box, the database stays untouched, e.g. a box sharing the database of another one |
 | `up` / `down` | Start / stop the whole phpbox. `down` frees the ports and remembers running environments, `up` resumes them |
 | `list [--size] [--json]` | Environments and their status. `--size` adds the disk usage of `boxes/<name>` (`du`, about 0.5 s per box). `--json`: see "Public interface" |
 | `info <name> [--json]` | Addresses, credentials, platform, PHP version, disk size of `boxes/<name>`, volumes with size and containers with image and state |
@@ -94,14 +98,14 @@ SERVICES='opensearch:2.19.1 redis:7.4-alpine node:14-alpine'
 |---|---|---|---|
 | `redis` | `redis:${REDIS_TAG:-7.2-alpine}` | `redis` | No disk persistence |
 | `valkey` | `valkey/valkey:${VALKEY_TAG:-8.1-alpine}` | `valkey` | Redis replacement |
-| `rabbitmq` | `rabbitmq:${RABBITMQ_TAG:-3.13-management-alpine}` | `rabbitmq` | Panel at the address from `phpbox info` (`guest` / `guest`). Requires a `-management` tag |
-| `opensearch` | `phpbox/opensearch:${OPENSEARCH_TAG:-2.19.1}`, built from `opensearchproject/opensearch` | `search` | Disk watermarks disabled, plugins `analysis-icu` and `analysis-phonetic` |
-| `elasticsearch` | `phpbox/elasticsearch:${ELASTICSEARCH_TAG:-7.17.25}`, built from `elasticsearch` | `search` | Disk watermarks disabled, plugins `analysis-icu` and `analysis-phonetic` |
+| `rabbitmq` | `rabbitmq:${RABBITMQ_TAG:-3.13-management-alpine}` | `rabbitmq` | Panel at the address from `phpbox info` (`guest` / `guest`). Requires a `-management` tag. Healthcheck: AMQP port 5672 open (`nc`, or bash `/dev/tcp` in non-Alpine tags), because `rabbitmq-diagnostics` starts an Erlang VM that takes seconds and several CPU cores on every check |
+| `opensearch` | `phpbox/opensearch-slim:${OPENSEARCH_TAG:-2.19.1}`, built from `opensearchproject/opensearch` | `search` | Disk watermarks disabled. `indexing_pressure.memory.limit` 25% of the 512 MB heap (default 10%, about 51 MB): a full reindex of a large catalog, e.g. Elasticsuite with 70 000 products, got 429 `rejected_execution_exception`. Bundled plugins (security, ML, k-NN, alerting, SQL…) removed, only `SEARCH_PLUGINS` installed: the node starts in about 60% of the time. OpenSearch 1.x keeps the performance analyzer, which its entrypoint requires. See "Search plugins" |
+| `elasticsearch` | `phpbox/elasticsearch:${ELASTICSEARCH_TAG:-7.17.25}`, built from `elasticsearch` | `search` | Disk watermarks disabled, plugins from `SEARCH_PLUGINS`. See "Search plugins" |
 | `memcached` | `memcached:${MEMCACHED_TAG:-1.6-alpine}` | `memcached` | 256 MB |
 | `cron` | image and volumes of the `php` service (`extends`) | — | Runs the platform `P_CRON` every 60 s |
 | `node` | `node:${NODE_TAG:-22-alpine}` | — | Tool container with the box code and the host UID. Entry: `phpbox shell <name> node` |
 | `varnish` | `varnish:${VARNISH_TAG:-7.6-alpine}` | `varnish` | HTTP cache between the proxy and the platform. See "Varnish" |
-| `xdebug` | `mmilewski/php-fpm-xdebug:<PHP_VERSION>` in place of the `php` image | — | Xdebug 3, `XDEBUG_MODE=debug`, `start_with_request=trigger`, client `host.docker.internal:9003`, `PHP_IDE_CONFIG=serverName=<name>`. Remove the service to get the plain image back |
+| `xdebug` | `mmilewski/php-fpm-xdebug:<PHP_VERSION>` in place of the `php` image | — | Xdebug 3, `XDEBUG_MODE=debug`, `start_with_request=trigger`, client `host.docker.internal:9003`, `PHP_IDE_CONFIG=serverName=<name>`. Remove the service to get the plain image back. The plain `php` image has Xdebug loaded but `XDEBUG_MODE=off` |
 | `playwright` | `mcr.microsoft.com/playwright:${PLAYWRIGHT_TAG:-v1.49.1-noble}` | — | Browser tests in the network of `php`, `PLAYWRIGHT_BASE_URL` = box address. The tag must match the `@playwright/test` version of the project. Entry: `phpbox exec <name> --service playwright npx playwright test` |
 
 | Situation | Action |
@@ -114,6 +118,38 @@ SERVICES='opensearch:2.19.1 redis:7.4-alpine node:14-alpine'
 | New service | A `docker/services/<name>.yml` file with `image: <image>:${<NAME>_TAG:-<default>}`. The `--<name>` flag works immediately |
 
 `compose()` in `src/docker.sh` merges the files in this order: `docker/compose.yml`, platform `P_COMPOSE`, one file per entry in `SERVICES`, `<code>/.phpbox/compose.yml` and `compose.*.yml`, `boxes/<name>/compose.yml` and `compose.*.yml`.
+
+### Start
+
+`start` and `up` do not wait for `opensearch`, `elasticsearch` and `rabbitmq`: `php` depends on them with `condition: service_started`.
+A box answers after a few seconds, while OpenSearch needs up to a minute to load its plugins.
+Until then, search and reindexing get a connection error; scripts that need the search engine run `phpbox start <name> --wait` first.
+`create`, `clone`, `add`, `db-import`, `copy`, `reset`, `snapshot` and `service add|remove` still wait for every healthcheck, because they run the platform installer or import right after the start.
+
+### Search plugins
+
+`SEARCH_PLUGINS` lists the plugins installed into the `opensearch` and `elasticsearch` images, default `analysis-icu analysis-phonetic`.
+A bundled OpenSearch plugin that a project needs, e.g. `opensearch-knn`, goes on this list too; it is downloaded again on build.
+A list other than the default gets its own image tag with a suffix from the list, e.g. `phpbox/opensearch-slim:2.19.1-247e0b29`, so boxes with different lists do not share an image.
+The value from `phpbox.conf` goes to the box `.env` on `create`, `clone` and `add`. A box `.env` without the variable uses the default list.
+
+```bash
+SEARCH_PLUGINS="analysis-icu analysis-phonetic analysis-stempel"   # boxes/<name>/.env, then: phpbox start <name>
+```
+
+### Disabled services
+
+`phpbox service disable <name> <service>` stops and removes the container of a compose service and keeps it off on every `start`, without editing the project files.
+The list lives in `DISABLED_SERVICES` in the box `.env`. `compose()` gives each listed service the inactive profile `phpbox-disabled` in `boxes/<name>/.compose-disabled.yml`.
+`stop`, `down` and `remove` run `docker compose --profile '*' down`, so containers of disabled services are removed too.
+
+| Rule | Reason |
+|---|---|
+| `web`, `php`, `db`, `loopback` cannot be disabled | Core containers of every box |
+| Services from `SERVICES` cannot be disabled, except the search engine from `SEARCH` | Use `service remove`, which also reconfigures the platform. The search engine cannot be removed, but a box that uses the search engine of another box can switch its own off |
+| No `depends_on` on a disabled service | Compose refuses a dependency on a service with an inactive profile. `php` depends on the services from `SERVICES`, so `.compose-disabled.yml` marks that dependency `required: false` |
+
+`phpbox service enable <name> <service>` removes it from the list and starts it when the box is running.
 
 ### Varnish
 
@@ -156,13 +192,13 @@ boxes/.up                # boxes running before phpbox down
 
 | Container | Role |
 |---|---|
-| `web` | `nginx:stable-alpine`, configuration from `platforms/<p>/nginx.conf`, no host port |
+| `web` | `nginx:stable-alpine`, configuration from `platforms/<p>/nginx.conf`, no host port. Every start runs `nginx -t` and stops with the nginx error instead of leaving the shop at 502 |
 | `php` | `mmilewski/php-fpm:<PHP_VERSION>`, runs with the host UID/GID |
 | `loopback` | `alpine/socat` in the `php` network namespace. `127.0.0.1:HTTP_PORT` → `web:80`, `127.0.0.1:HTTPS_PORT` → `phpbox-proxy:443`, so the shop address works from the `php` container (WordPress cron, Action Scheduler, Magento self-calls) |
 | `db` | MariaDB, version matched to the platform. Database named after the box (`-` → `_`), user `shop` / `shop`. `copy` keeps the source database name |
 | services from `SERVICES` | Separate per environment, see "Services" |
 | `phpbox-proxy` | `nginx:stable-alpine` on `HTTP_PORT` and `HTTPS_PORT`, `<name>.localhost` and `*.<name>.localhost` → `phpbox-<name>-web-1`. Terminates TLS, the box receives HTTP with `X-Forwarded-Proto` |
-| `phpbox-mailpit` | One container for all environments. Receives mail from `mail()` (`mailpit sendmail` in `sendmail_path`). UI: `https://mailpit.localhost` or `MAILPIT_PORT` |
+| `phpbox-mailpit` | One container for all environments. Receives mail from `mail()` and sendmail transports (`mailpit sendmail -t` in `sendmail_path`; Symfony Mailer accepts only `-t` or `-bs`). UI: `https://mailpit.localhost` or `MAILPIT_PORT` |
 | `phpbox-phpmyadmin` | `phpmyadmin:5.2`, one container for all environments, attached to the `phpbox-<name>_default` network together with `phpbox-proxy`. UI: `https://phpmyadmin.localhost` or `PHPMYADMIN_PORT` |
 
 `phpbox-proxy`, `phpbox-mailpit` and `phpbox-phpmyadmin` form the `phpbox` compose project from `docker/shared.yml`. Code walkthrough: [docs/how-phpbox-works.md](docs/how-phpbox-works.md).
@@ -215,6 +251,7 @@ phpbox db-import shop ~/dumps/shop.sql.gz --strip "@log @sessions"
 |---|---|
 | Kind | `project`, like `clone`: `reset` restores the database only |
 | Dependencies | `composer install` only when `vendor/` is missing |
+| PHP | The highest version allowed by every package in `composer.lock`, see the platform README. `--php X.Y` overrides it |
 | `remove` | Removes the box, the database and `boxes/<name>`. The code directory stays |
 | One directory | A directory already used by another box is refused |
 
@@ -227,6 +264,7 @@ A project can keep its box settings in git, in `.phpbox/` of the code directory.
 | `.phpbox/compose.yml`, `.phpbox/compose.*.yml` | Extra services or overrides of the box compose project. Relative paths resolve against `docker/`, use `${WWW_DIR}` for project files |
 | `.phpbox/nginx/*.server.conf` | Included in the `server` block of the platform `nginx.conf`, e.g. redirects or extra locations |
 | `.phpbox/nginx/*.http.conf` | Included before the `server` block, e.g. `map` |
+| `.phpbox/nginx.conf` | Replaces the platform file of the project included in the `server` block (Magento: `nginx.conf.sample`), e.g. when `composer install` writes a sample nginx rejects. Applied by `phpbox start <name>` |
 | `.phpbox/hooks/<event>` | Hook script, see "Hooks" |
 
 `boxes/<name>/nginx/*.server.conf` and `*.http.conf` work the same way for one box.
@@ -238,6 +276,7 @@ A hook is a bash script `.phpbox/hooks/<event>` in the code directory or `boxes/
 | Event | After |
 |---|---|
 | `post-start` | `start`, `up` and `add` started the box |
+| `post-load` | `db-import` loaded the SQL, before the platform configuration (`p_after_import`). Also runs with `--configure-only`. For data fixes that the configuration needs, e.g. before Magento `setup:upgrade` |
 | `post-import` | `db-import` configured the database, before the snapshot |
 | `post-service-change` | `service add` or `service remove` and the platform `p_service_changed` |
 
@@ -266,8 +305,8 @@ Scripts and plugins may rely on the items below. A change to any of them is a br
 | Item | Contract |
 |---|---|
 | `phpbox list --json` | Array of the objects from `info --json`, without `containers` |
-| `phpbox info <name> --json` | `name`, `platform`, `title`, `version`, `kind`, `php`, `status` (`running`/`stopped`), `url`, `admin` (`url`, `user`, `password`, or `null`), `code_dir`, `external_code`, `box_dir`, `services` (`name`, `tag`), `database` (`host`, `port`, `name`, `user`, `password`, `root_password`, `image`), optional `stores` (`type`, `code`, `url`), `containers` (`service`, `name`, `image`, `state`) |
-| `phpbox capabilities` | `{"capabilities": [...]}`. Check a feature here instead of comparing versions |
+| `phpbox info <name> --json` | `name`, `platform`, `title`, `version`, `kind`, `php`, `status` (`running`/`stopped`), `url`, `admin` (`url`, `user`, `password`, or `null`), `code_dir`, `external_code`, `box_dir`, `services` (`name`, `tag`), `disabled_services`, `database` (`host`, `port`, `name`, `user`, `password`, `root_password`, `image`), `shared` (`phpmyadmin`, `mailpit`), optional `stores` (`type`, `code`, `url`), `containers` (`service`, `name`, `image`, `state`), `volumes` (`name`, `size`) |
+| `phpbox capabilities` | `{"capabilities": [...], "platforms": [{"name", "title", "strip_groups": {"<group>": [tables]}}], "services": [...], "shared": {"phpmyadmin", "mailpit"}}`. Check a feature in `capabilities` instead of comparing versions |
 | `phpbox exec <name> [--service S] <command...>` | Command in the box without a TTY, in `/var/www/html` |
 | Files | `.phpbox/` and `boxes/<name>/` files from "Project configuration", hooks from "Hooks", `boxes/<name>/varnish.vcl` |
 | Containers | Compose project `phpbox-<name>`, containers `phpbox-<name>-<service>-1`, network `phpbox-<name>_default` |
@@ -283,6 +322,8 @@ Scripts and plugins may rely on the items below. A change to any of them is a br
 | `PHPMYADMIN_PORT` | `18026`, also `https://phpmyadmin.localhost` |
 | `SHOP_LANG`, `SHOP_COUNTRY`, `SHOP_CURRENCY`, `SHOP_TZ` | `pl`, `pl`, `PLN`, `Europe/Warsaw` |
 | `ADMIN_USER`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | `admin`, `admin@example.com`, `admin123` |
+| `ADMIN_PATH` | `admin`, Magento admin path (`backend.frontName`). `add` takes it from an existing `app/etc/env.php` |
+| `SEARCH_PLUGINS` | `analysis-icu analysis-phonetic`, see "Search plugins" |
 | `MAGENTO_PUBLIC_KEY`, `MAGENTO_PRIVATE_KEY` | empty, required for `magento` |
 | `GITHUB_TOKEN` | empty, required for private `https://github.com` repositories in `composer.json` |
 | `UPDATE_CHECK` | `1`, checks `emacom/phpbox` `main` once per 24 h in the background and prints a notice when the local checkout lacks the latest commit. `0` disables it |
@@ -291,7 +332,8 @@ Values are written to `boxes/<name>/.env` on `create`. Changing `phpbox.conf` la
 
 | Box `.env` variable | Change after `create` |
 |---|---|
-| `PHP_VERSION`, `SERVICES`, `PORT`, `DB_PORT` | Applied by `phpbox start <name>` |
+| `PHP_VERSION`, `SERVICES`, `PORT`, `DB_PORT`, `SEARCH_PLUGINS` | Applied by `phpbox start <name>` |
+| `ADMIN_PATH` | Shown by `info` at once, written to `app/etc/env.php` by the next `db-import` |
 | `DB_IMAGE` | Upgrade only. A MariaDB downgrade does not start on the existing volume |
 | `NAME`, `DB_NAME`, `SHOP_HOST` | Do not change. They define the box directory, compose project, volume, certificate and `base_url` |
 | `ADMIN_*`, `SHOP_LANG`, `SHOP_*` | No effect. Used only by `create` and `db-import` |

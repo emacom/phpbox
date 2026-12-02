@@ -1,16 +1,18 @@
 services:
   opensearch:
-    image: phpbox/opensearch:${OPENSEARCH_TAG:-2.19.1}
+    image: phpbox/opensearch-slim:${OPENSEARCH_TAG:-2.19.1}${SEARCH_PLUGINS_ID:-}
     build:
       dockerfile_inline: |
         FROM opensearchproject/opensearch:${OPENSEARCH_TAG:-2.19.1}
-        RUN bin/opensearch-plugin install --batch analysis-icu analysis-phonetic
+        RUN keep=" $$(grep -q 'Analyzer Plugin does not exist' opensearch-docker-entrypoint.sh || echo opensearch-performance-analyzer) "; for i in 1 2 3 4 5; do for p in $$(bin/opensearch-plugin list); do case "$$keep" in *" $$p "*) ;; *) bin/opensearch-plugin remove "$$p" >/dev/null 2>&1 || true ;; esac; done; done
+        RUN bin/opensearch-plugin install --batch ${SEARCH_PLUGINS:-analysis-icu analysis-phonetic}
     environment:
       discovery.type: single-node
       cluster.routing.allocation.disk.threshold_enabled: "false"
       DISABLE_SECURITY_PLUGIN: "true"
       DISABLE_INSTALL_DEMO_CONFIG: "true"
       OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+      indexing_pressure.memory.limit: 25%
     volumes:
       - opensearch:/usr/share/opensearch/data
     networks:
@@ -25,7 +27,7 @@ services:
   php:
     depends_on:
       opensearch:
-        condition: service_healthy
+        condition: service_started
 
 volumes:
   opensearch:

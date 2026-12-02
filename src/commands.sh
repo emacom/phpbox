@@ -73,25 +73,35 @@ cmd_add() {
   echo "  Next step: phpbox db-import $NAME <dump.sql[.gz|.zst]>"
 }
 
-# Import a dump into a box and configure it for local use; --strip (default DB_STRIP) imports the listed tables empty: cmd_db_import <name> <dump> [--strip "<tables|@group>..."]
+# Import a dump into a box and configure it for local use; --strip (default DB_STRIP) imports the listed tables empty, --configure-only repeats the configuration of the loaded database: cmd_db_import <name> <dump>|--configure-only [--strip "<tables|@group>..."]
 cmd_db_import() {
-  local dump="${2:-}" reader=cat strip patterns
+  local dump="" reader=cat strip patterns="" configure_only=0
+  local usage="Usage: phpbox db-import <name> <dump.sql[.gz|.zst|.bz2]> [--strip \"<tables|@group>...\"] | phpbox db-import <name> --configure-only"
   load_env "${1:-}"
-  shift $(($# < 2 ? $# : 2))
+  shift
   strip="$DB_STRIP"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --strip) strip="${2:-}"; shift $(($# < 2 ? $# : 2)) ;;
-      *) die "Unknown option: $1" ;;
+      --configure-only) configure_only=1; shift ;;
+      -*) die "Unknown option: $1" ;;
+      *) [[ -z "$dump" ]] || die "$usage"; dump="$1"; shift ;;
     esac
   done
-  [[ -f "$dump" ]] || die "Usage: phpbox db-import <name> <dump.sql[.gz|.zst|.bz2]> [--strip \"<tables|@group>...\"]"
-  patterns=$(strip_patterns "$strip")
+  if (( configure_only )); then
+    [[ -z "$dump" ]] || die "$usage"
+  else
+    [[ -f "$dump" ]] || die "$usage"
+    patterns=$(strip_patterns "$strip")
+  fi
   command -v pv >/dev/null && reader=pv
   box_up
-  log "Import $(basename "$dump") ($(du -h "$dump" | cut -f1))${patterns:+, empty: $patterns}…"
-  "$reader" "$dump" | dump_decompress "$dump" | dump_fix | dump_strip "$patterns" | db_load --max-allowed-packet=1G
-  p_after_import || die "Post-import configuration failed"
+  if (( ! configure_only )); then
+    log "Import $(basename "$dump") ($(du -h "$dump" | cut -f1))${patterns:+, empty: $patterns}…"
+    "$reader" "$dump" | dump_decompress "$dump" | dump_fix | dump_strip "$patterns" | db_load --max-allowed-packet=1G
+  fi
+  run_hooks post-load
+  p_after_import || die "Post-import configuration failed. Fix it and repeat: phpbox db-import $NAME --configure-only"
   run_hooks post-import
   take_snapshot
   ok "Done: $NAME"
@@ -156,14 +166,54 @@ cmd_reset() {
   ok "Reset '$NAME' to state from $(cat "$snap/created_at" 2>/dev/null || echo snapshot)"
 }
 
-# Start a box: cmd_start <name>
-cmd_start() { load_env "${1:-}"; box_up; run_hooks post-start; print_info; }
+# Start a box; search and queue services finish starting in the background unless --wait: cmd_start <name> [--wait]
+cmd_start() {
+  local name="" wait=0 a
+  for a in "$@"; do
+    case "$a" in
+      --wait) wait=1 ;;
+      -*) die "Unknown option: $a" ;;
+      *) name="$a" ;;
+    esac
+  done
+  load_env "$name"
+  BOX_WAIT=$wait box_up
+  run_hooks post-start
+  print_info
+}
 
-# Add or remove a service of a box, apply it to the containers and let the platform reconfigure: cmd_service <add|remove> <name> <service[:tag]>
+# Write the store host maps of a box from its database, or from the stores of another box without touching the database: cmd_stores <name> [--from <box>]
+cmd_stores() {
+  local name="" from="" a
+  while [[ $# -gt 0 ]]; do
+    a="$1"; shift
+    case "$a" in
+      --from) from="${1:-}"; shift || true; [[ -n "$from" ]] || die "--from needs a box name" ;;
+      -*) die "Unknown option: $a" ;;
+      *) name="$a" ;;
+    esac
+  done
+  load_env "$name"
+  declare -F p_stores >/dev/null || die "Platform '$PLATFORM' has no store hosts"
+  if [[ -n "$from" ]]; then
+    [[ "$from" != "$NAME" ]] || die "--from must name another box"
+    [[ -f "$BOXES_DIR/$from/.env" ]] || die "No box '$from'"
+  fi
+  p_stores "$from"
+  box_running "$NAME" && compose exec -T web nginx -s reload >/dev/null
+  ok "Store hosts of '$NAME': $(wc -l < "$BOXES_DIR/$NAME/nginx/hosts")"
+}
+
+# Add or remove a service of a box, apply it to the containers and let the platform reconfigure; disable and enable switch off any other compose service: cmd_service <add|remove|disable|enable> <name> <service[:tag]>
 cmd_service() {
   local action="${1:-}" service="${3:-}"
-  [[ ( "$action" == add || "$action" == remove ) && -n "$service" ]] || die "Usage: phpbox service <add|remove> <name> <service[:tag]> ($(services))"
+  [[ " add remove disable enable " == *" $action "* && -n "$action" && -n "$service" ]] \
+    || die "Usage: phpbox service <add|remove> <name> <service[:tag]> ($(services)) | phpbox service <disable|enable> <name> <service>"
   load_env "${2:-}"
+  if [[ "$action" == disable || "$action" == enable ]]; then
+    service_toggle "$action" "$service"
+    return
+  fi
   if [[ "$action" == add ]]; then
     add_service "$service"
   else
@@ -180,6 +230,30 @@ cmd_service() {
   fi
   run_hooks post-service-change -e PHPBOX_ACTION="$action" -e PHPBOX_SERVICE="${service%%:*}"
   ok "Services of '$NAME': ${SERVICES:-none}"
+}
+
+# Disable a compose service of the loaded box, e.g. one from .phpbox/compose.yml, or enable it again: service_toggle <disable|enable> <service>
+service_toggle() {
+  local action="$1" service="$2" s out=""
+  [[ " web php db loopback " != *" $service "* ]] || die "'$service' is a core container of every box"
+  if [[ "$action" == disable ]]; then
+    [[ " $DISABLED_SERVICES " != *" $service "* ]] || die "Service '$service' of '$NAME' is already disabled"
+    [[ "$service" == "$SEARCH" ]] || ! has_service "$service" || die "'$service' is in SERVICES; use: phpbox service remove $NAME $service"
+    compose config --services 2>/dev/null | grep -qxF "$service" || die "No service '$service' in '$NAME'"
+    compose rm -sf "$service" >/dev/null 2>&1 || true
+    DISABLED_SERVICES="${DISABLED_SERVICES:+$DISABLED_SERVICES }$service"
+  else
+    [[ " $DISABLED_SERVICES " == *" $service "* ]] || die "Service '$service' of '$NAME' is not disabled (${DISABLED_SERVICES:-none})"
+    for s in $DISABLED_SERVICES; do [[ "$s" == "$service" ]] || out="${out:+$out }$s"; done
+    DISABLED_SERVICES="$out"
+  fi
+  save_env
+  [[ -n "$DISABLED_SERVICES" ]] || rm -f "$BOXES_DIR/$NAME/.compose-disabled.yml"
+  if [[ "$action" == enable ]] && box_running "$NAME"; then
+    log "Starting $service…"
+    box_up
+  fi
+  ok "Disabled services of '$NAME': ${DISABLED_SERVICES:-none}"
 }
 
 # Stop a box and remove its containers: cmd_stop <name>
@@ -210,7 +284,7 @@ cmd_up() {
     while read -r n; do
       [[ -f "$BOXES_DIR/$n/.env" ]] || continue
       log "Starting '$n'…"
-      ( load_env "$n"; box_up >/dev/null; run_hooks post-start ) </dev/null
+      ( load_env "$n"; BOX_WAIT=0 box_up >/dev/null; run_hooks post-start ) </dev/null
     done < "$UP_FILE"
     rm -f "$UP_FILE"
   fi
@@ -228,7 +302,7 @@ cmd_remove() {
     [[ "$answer" =~ ^[yY]$ ]] || exit 0
   fi
   shared_network disconnect
-  compose down -v --remove-orphans
+  compose --profile '*' down -v --remove-orphans
   rm -rf "${BOXES_DIR:?}/$NAME"
   rm -f "$CACHE_DIR/certs/$NAME.pem" "$CACHE_DIR/certs/$NAME-key.pem"
   ok "Removed '$NAME'"
@@ -273,20 +347,44 @@ cmd_list() {
   done
 }
 
-# Print the addresses and credentials of a box; --json prints them with the containers as one JSON object: cmd_info <name> [--json]
+# Print the addresses and credentials of a box; --json prints them with the containers and volumes as one JSON object: cmd_info <name> [--json]
 cmd_info() {
   load_env "${1:-}"
   if [[ "${2:-}" == --json ]]; then
-    box_json "$(running_projects)" "$(compose ps -a --format json 2>/dev/null)"
+    J_VOLUMES="$(volume_sizes)" box_json "$(running_projects)" "$(compose ps -a --format json 2>/dev/null)"
     return 0
   fi
   print_info; print_stack
 }
 
-# Print the features of this phpbox for scripts and plugins as a JSON object.
+# Print the features, platforms with their db-import --strip groups, services and shared addresses of this phpbox as a JSON object.
 cmd_capabilities() {
-  python3 -I -c 'import json, sys; print(json.dumps({"capabilities": sys.argv[1:]}))' \
-    add db-import-strip hooks info-json list-json nginx-includes project-config service
+  local p g s
+  {
+    for p in $(platforms); do
+      (
+        load_platform "$p"
+        printf 'platform\t%s\t%s\n' "$p" "$P_TITLE"
+        for g in $P_STRIP_GROUPS; do printf 'strip\t%s\t%s\t%s\n' "$p" "$g" "$(p_strip_group "$g")"; done
+      )
+    done
+    for s in $(services); do printf 'service\t%s\n' "$s"; done
+    for s in $SHARED_HOSTS; do printf 'shared\t%s\t%s\n' "$s" "$(SHOP_HOST="$s.localhost" shop_url)"; done
+  } | python3 -I -c 'import json, sys
+out = {"capabilities": sys.argv[1:], "platforms": [], "services": [], "shared": {}}
+for line in sys.stdin:
+    kind, *f = line.rstrip("\n").split("\t")
+    if kind == "platform":
+        out["platforms"].append({"name": f[0], "title": f[1], "strip_groups": {}})
+    elif kind == "strip":
+        next(p for p in out["platforms"] if p["name"] == f[0])["strip_groups"][f[1]] = f[2].split()
+    elif kind == "service":
+        out["services"].append(f[0])
+    else:
+        out["shared"][f[0]] = f[1]
+print(json.dumps(out))' \
+    add admin-path db-import-configure-only db-import-strip hooks hooks-post-load info-json info-volumes list-json \
+    nginx-includes nginx-map-bucket platforms-json project-config search-plugins service service-disable service-disable-search start-wait stores-from
 }
 
 # Print the loaded box as JSON; the second argument is the output of compose ps --format json: box_json <running-projects> [containers-json]
@@ -297,7 +395,8 @@ box_json() {
   J_DB_IMAGE="$DB_IMAGE" J_URL="$(shop_url)" J_STATUS="$status" J_CODE_DIR="$WWW_DIR" J_EXTERNAL="${CODE_DIR:+1}" \
   J_BOX_DIR="$BOXES_DIR/$NAME" J_SERVICES="$SERVICES" J_DB_PORT="$DB_PORT" J_DB_NAME="$DB_NAME" J_DB_USER="$DB_USER" \
   J_DB_PASS="$DB_PASS" J_DB_ROOT_PASS="$DB_ROOT_PASS" J_ADMIN_PATH="${P_ADMIN_PATH:-}" J_ADMIN_USER="$ADMIN_USER" \
-  J_ADMIN_PASSWORD="$ADMIN_PASSWORD" J_CONTAINERS="${2-}" J_WITH_CONTAINERS="${2+1}" \
+  J_ADMIN_PASSWORD="$ADMIN_PASSWORD" J_CONTAINERS="${2-}" J_WITH_CONTAINERS="${2+1}" J_DISABLED="$DISABLED_SERVICES" \
+  J_PMA="$(SHOP_HOST=phpmyadmin.localhost shop_url)/?server=$(pma_server)" J_MAIL="$(SHOP_HOST=mailpit.localhost shop_url)" \
     python3 -I -c 'import json, os
 e = os.environ
 box = {
@@ -307,8 +406,10 @@ box = {
              if e["J_ADMIN_PATH"] else None,
     "code_dir": e["J_CODE_DIR"], "external_code": bool(e["J_EXTERNAL"]), "box_dir": e["J_BOX_DIR"],
     "services": [{"name": s.split(":", 1)[0], "tag": s.split(":", 1)[1] if ":" in s else None} for s in e["J_SERVICES"].split()],
+    "disabled_services": e["J_DISABLED"].split(),
     "database": {"host": "127.0.0.1", "port": int(e["J_DB_PORT"]), "name": e["J_DB_NAME"], "user": e["J_DB_USER"],
                  "password": e["J_DB_PASS"], "root_password": e["J_DB_ROOT_PASS"], "image": e["J_DB_IMAGE"]},
+    "shared": {"phpmyadmin": e["J_PMA"], "mailpit": e["J_MAIL"]},
 }
 hosts = os.path.join(e["J_BOX_DIR"], "nginx", "hosts")
 if os.path.isfile(hosts):
@@ -317,6 +418,7 @@ if e["J_WITH_CONTAINERS"]:
     raw = e["J_CONTAINERS"].strip()
     rows = json.loads(raw) if raw.startswith("[") else [json.loads(l) for l in raw.splitlines() if l.strip()]
     box["containers"] = [{"service": r.get("Service"), "name": r.get("Name"), "image": r.get("Image"), "state": r.get("State")} for r in rows]
+    box["volumes"] = [dict(zip(("name", "size"), line.split("\t"))) for line in e.get("J_VOLUMES", "").splitlines() if line]
 print(json.dumps(box, indent=None))'
 }
 
@@ -367,15 +469,21 @@ for name, s in sorted(json.load(sys.stdin)["services"].items()):
     print(name, s.get("image", "-"))')
 }
 
-# Print the docker volumes of the box with their disk size, measured in one alpine/socat container.
+# Print the docker volumes of the box with their disk size.
 print_volumes() {
+  local name size
+  echo "  Volumes:"
+  volume_sizes | while IFS=$'\t' read -r name size; do printf '    %-45s %s\n' "$name" "$size"; done
+}
+
+# Print the docker volumes of the box as "<volume>\t<size>" lines, measured in one alpine/socat container.
+volume_sizes() {
   local volumes v mounts=() paths=() size path
-  mapfile -t volumes < <(docker volume ls -q --filter "label=com.docker.compose.project=phpbox-$NAME")
+  mapfile -t volumes < <(docker volume ls -q --filter "label=com.docker.compose.project=phpbox-$NAME" 2>/dev/null)
   (( ${#volumes[@]} )) || return 0
   for v in "${volumes[@]}"; do mounts+=(-v "$v:/v/$v:ro"); paths+=("/v/$v"); done
-  echo "  Volumes:"
   docker run --rm --entrypoint du "${mounts[@]}" alpine/socat:1.8.0.3 -sh "${paths[@]}" 2>/dev/null \
-    | while read -r size path; do printf '    %-45s %s\n' "${path#/v/}" "$size"; done
+    | while read -r size path; do printf '%s\t%s\n' "${path#/v/}" "$size"; done
 }
 
 # Print the phpMyAdmin server number of the loaded box; docker/phpmyadmin.php numbers boxes in glob order.

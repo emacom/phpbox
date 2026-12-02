@@ -19,8 +19,10 @@ A platform is a `platforms/<name>/` directory. The directory name is the `<platf
 | `P_SHORT` | yes | Default box name prefix: `P_SHORT` + version digits |
 | `P_ENV_KEYS` | no | Extra variables saved in the box `.env` |
 | `P_CRON` | no | Command of the `cron` service, run every 60 s in `/var/www/html` |
+| `P_STRIP_GROUPS` | no | Names of the `p_strip_group` groups, listed by `phpbox capabilities` |
 | `P_COMPOSE` | no | Array of compose overlays, e.g. a search engine |
 | `P_NGINX_CONF` | no | Defaults to `platforms/<name>/nginx.conf` |
+| `P_NGINX_APP` | no | Project file, relative to the code, included by `include /etc/nginx/phpbox/app.inc;` in `P_NGINX_CONF`, e.g. Magento `nginx.conf.sample`. `<code>/.phpbox/nginx.conf` replaces it |
 
 ## Platform functions
 

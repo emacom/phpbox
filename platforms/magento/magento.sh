@@ -1,8 +1,10 @@
 # shellcheck shell=bash disable=SC2034
 P_NGINX_CONF="$ROOT/platforms/magento/nginx.conf"
+P_NGINX_APP="nginx.conf.sample"
 P_ENV_KEYS="MAGE_BASE SEARCH"
-P_ADMIN_PATH="admin"
+P_ADMIN_PATH="${ADMIN_PATH:-admin}"
 P_CRON="bin/magento cron:run"
+P_STRIP_GROUPS="log sessions quotes"
 M_DIR="$ROOT/platforms/magento"
 
 P_COMPOSE=("$M_DIR/magento.yml")
@@ -144,6 +146,19 @@ p_clone_detect() {
   (( rc == 0 )) || die "Magento version not detected in composer.lock"
   read -r VERSION PHP_VERSION MAGE_BASE DOWNLOAD_URL <<<"$out"
   _mage_services "$MAGE_BASE" 3
+  out=$(_mage_env_frontname "$WWW_DIR/app/etc/env.php")
+  if [[ -n "$out" ]]; then
+    ADMIN_PATH="$out" P_ADMIN_PATH="$out"
+    log "Admin path from app/etc/env.php: $out"
+  fi
+}
+
+# Print the backend frontName of an app/etc/env.php, nothing when the file or the key is missing: _mage_env_frontname <file>
+_mage_env_frontname() {
+  [[ -f "$1" ]] || return 0
+  python3 -I -c 'import re, sys
+m = re.search(r"""["\x27]frontName["\x27]\s*=>\s*["\x27]([A-Za-z0-9_-]+)["\x27]""", open(sys.argv[1]).read())
+print(m[1] if m else "")' "$1"
 }
 
 p_project_install() {
@@ -344,7 +359,7 @@ _mage_store_hosts() {
     host="$(tr '_A-Z' '-a-z' <<<"$code").$SHOP_HOST"
     if [[ "$scope" == websites ]]; then type=website; else type=store; fi
     db_exec "$DB_NAME" -e "UPDATE \`${p}core_config_data\` SET value = '$(SHOP_HOST=$host shop_url)/'
-      WHERE scope = '$scope' AND scope_id = $id AND path IN ('web/unsecure/base_url', 'web/secure/base_url')"
+      WHERE scope = '$scope' AND scope_id = $id AND path IN ('web/unsecure/base_url', 'web/secure/base_url')" </dev/null
     printf '%s %s;\n' "$host" "$code" >> "$dir/run_code.map"
     printf '%s %s;\n' "$host" "$type" >> "$dir/run_type.map"
     printf '%s %s %s\n' "$type" "$code" "$(SHOP_HOST=$host shop_url)" >> "$dir/hosts"
@@ -355,6 +370,25 @@ _mage_store_hosts() {
     LEFT JOIN \`${p}store\` s ON c.scope = 'stores' AND s.store_id = c.scope_id
     WHERE c.path IN ('web/unsecure/base_url', 'web/secure/base_url') AND c.scope IN ('websites', 'stores')
     ORDER BY c.scope DESC, c.scope_id")
+}
+
+# Store host maps of the loaded box: from its database, or from the hosts file of another box with the hosts moved to this one: p_stores [<box>]
+p_stores() {
+  local from="${1:-}" dir="$BOXES_DIR/$NAME/nginx" type code url host
+  if [[ -z "$from" ]]; then
+    _mage_store_hosts "$(_mage_prefix)"
+    return
+  fi
+  mkdir -p "$dir"
+  : > "$dir/run_code.map"; : > "$dir/run_type.map"; : > "$dir/hosts"
+  [[ -f "$BOXES_DIR/$from/nginx/hosts" ]] || return 0
+  while read -r type code url; do
+    [[ -n "$code" ]] || continue
+    host="$(tr '_A-Z' '-a-z' <<<"$code").$SHOP_HOST"
+    printf '%s %s;\n' "$host" "$code" >> "$dir/run_code.map"
+    printf '%s %s;\n' "$host" "$type" >> "$dir/run_type.map"
+    printf '%s %s %s\n' "$type" "$code" "$(SHOP_HOST=$host shop_url)" >> "$dir/hosts"
+  done < "$BOXES_DIR/$from/nginx/hosts"
 }
 
 # Point a copied database at this environment's host: p_rehost <old-url>

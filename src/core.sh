@@ -83,8 +83,10 @@ load_platform() {
   PLATFORM_DIR="$ROOT/platforms/$1"
   P_COMPOSE=()
   P_NGINX_CONF="$PLATFORM_DIR/nginx.conf"
+  P_NGINX_APP=""
   P_ENV_KEYS=""
   P_CRON=""
+  P_STRIP_GROUPS=""
   # shellcheck source=/dev/null
   source "$f"
 }
@@ -102,7 +104,8 @@ load_env() {
   NAME="${1:-}"; [[ -n "$NAME" ]] || die "Environment name required (phpbox list)"
   ENV_FILE="$BOXES_DIR/$NAME/.env"
   [[ -f "$ENV_FILE" ]] || die "Environment '$NAME' does not exist"
-  SHOP_HOST=localhost KIND=fresh SERVICES="" DB_NAME=shop SEARCH="" CODE_DIR="" DB_STRIP=""
+  SHOP_HOST=localhost KIND=fresh SERVICES="" DB_NAME=shop SEARCH="" CODE_DIR="" DB_STRIP="" ADMIN_PATH=admin
+  SEARCH_PLUGINS="$SEARCH_PLUGINS_BUILTIN" DISABLED_SERVICES=""
   # shellcheck source=/dev/null
   source "$ENV_FILE"
   set_www_dir

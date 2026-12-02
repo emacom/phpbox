@@ -1,4 +1,4 @@
-# shellcheck shell=bash
+# shellcheck shell=bash disable=SC2154
 
 UPDATE_REPO="emacom/phpbox"
 UPDATE_BRANCH="main"
