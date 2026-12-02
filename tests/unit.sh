@@ -202,7 +202,20 @@ eq "service remove drops it again" "$(
 check_fails "service remove of an unused service fails" bash -c "source '$ROOT_DIR/phpbox'; cmd_service remove ext redis"
 check_fails "service add of an unknown service fails" bash -c "source '$ROOT_DIR/phpbox'; cmd_service add ext nope"
 check_fails "the search engine cannot be removed" bash -c "source '$ROOT_DIR/phpbox'; box_up() { :; }; load_env ext; SEARCH=opensearch; SERVICES=opensearch; save_env >/dev/null; printf 'SEARCH=opensearch\n' >> '$PHPBOX_BOXES_DIR/ext/.env'; cmd_service remove ext opensearch"
-sed -i '/^SEARCH=/d; s/^SERVICES=.*/SERVICES=/' "$PHPBOX_BOXES_DIR/ext/.env"
+eq "the search engine can be disabled, php no longer requires it" "$(
+  compose() { case "$*" in "config --services") printf 'php\nopensearch\n' ;; *) : ;; esac; }; box_running() { return 1; }
+  cmd_service disable ext opensearch >/dev/null; unset -f compose; source "$ROOT_DIR/src/docker.sh"
+  PATH="$TMP/fakebin:$PATH"; load_env ext; compose config >/dev/null; cat "$PHPBOX_BOXES_DIR/ext/.compose-disabled.yml"
+)" "services:
+  opensearch:
+    profiles: [\"phpbox-disabled\"]
+  php:
+    depends_on:
+      opensearch:
+        condition: service_started
+        required: false"
+check_fails "another service from SERVICES still cannot be disabled" bash -c "source '$ROOT_DIR/phpbox'; compose() { printf 'php\nredis\n'; }; load_env ext; SERVICES=redis; save_env >/dev/null; cmd_service disable ext redis"
+sed -i '/^SEARCH=/d; s/^SERVICES=.*/SERVICES=/; s/^DISABLED_SERVICES=.*/DISABLED_SERVICES=/' "$PHPBOX_BOXES_DIR/ext/.env"
 
 section "JSON output"
 eq "list --json gives a valid array with the project directory" "$(
@@ -218,7 +231,7 @@ eq "info --json reads a compose ps array too" "$(
   cmd_info ext --json | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d["containers"][0]["service"], d["status"])'
 )" "db stopped"
 eq "capabilities lists the features" "$(cmd_capabilities | python3 -I -c 'import json, sys; print(" ".join(json.load(sys.stdin)["capabilities"]))')" \
-  "add admin-path db-import-configure-only db-import-strip hooks hooks-post-load info-json info-volumes list-json nginx-includes platforms-json project-config search-plugins service service-disable start-wait"
+  "add admin-path db-import-configure-only db-import-strip hooks hooks-post-load info-json info-volumes list-json nginx-includes nginx-map-bucket platforms-json project-config search-plugins service service-disable service-disable-search start-wait stores-from"
 eq "capabilities lists platforms with strip groups, services and shared addresses" "$(cmd_capabilities | python3 -I -c 'import json, sys
 d = json.load(sys.stdin); p = {x["name"]: x for x in d["platforms"]}
 print(p["mageos"]["title"], " ".join(p["magento"]["strip_groups"]["quotes"]), p["symfony"]["strip_groups"], "redis" in d["services"], d["shared"]["mailpit"])')" \
@@ -289,6 +302,21 @@ eq "_mage_store_hosts rewrites every website and store, even when queries read s
 scope = 'stores' AND scope_id = 2
 base.hosts.localhost base;
 de-store.hosts.localhost de_store;"
+eq "stores --from moves the store hosts of another box to this one without the database" "$(
+  load_platform magento; mkdir -p "$PHPBOX_BOXES_DIR/main/nginx" "$PHPBOX_BOXES_DIR/br/nginx"; : > "$PHPBOX_BOXES_DIR/main/.env"
+  printf 'website shop_cz https://shop-cz.main.localhost\nstore de_store https://de-store.main.localhost\n' > "$PHPBOX_BOXES_DIR/main/nginx/hosts"
+  NAME=br SHOP_HOST=br.localhost; db_exec() { echo "database touched"; }
+  p_stores main; cat "$PHPBOX_BOXES_DIR/br/nginx/run_code.map" "$PHPBOX_BOXES_DIR/br/nginx/run_type.map" "$PHPBOX_BOXES_DIR/br/nginx/hosts"
+)" "shop-cz.br.localhost shop_cz;
+de-store.br.localhost de_store;
+shop-cz.br.localhost website;
+de-store.br.localhost store;
+website shop_cz https://shop-cz.br.localhost
+store de_store https://de-store.br.localhost"
+check_fails "stores --from the same box fails" bash -c "source '$ROOT_DIR/phpbox'; cmd_stores ext --from ext"
+check_fails "stores --from an unknown box fails" bash -c "source '$ROOT_DIR/phpbox'; cmd_stores ext --from nope"
+contains "long store hosts fit the nginx maps" "$(cat "$ROOT_DIR/platforms/magento/nginx.conf")" "map_hash_bucket_size 128;"
+contains "opensearch accepts the bulk of a large reindex" "$(cat "$ROOT_DIR/docker/services/opensearch.yml")" "indexing_pressure.memory.limit: 25%"
 contains "the php image runs without Xdebug" "$(cat "$ROOT_DIR/docker/compose.yml")" 'XDEBUG_MODE: "off"'
 
 section "nginx"

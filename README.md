@@ -63,6 +63,7 @@ Addresses and credentials: `phpbox info <name>`.
 | `stop <name>` | Stops the box, volumes stay |
 | `service add\|remove <name> <service[:tag]>` | Adds or removes a service, recreates the containers and lets the platform update its configuration (Magento `env.php`) |
 | `service disable\|enable <name> <service>` | Switches off or on another compose service of the box, e.g. one from `.phpbox/compose.yml`. See "Disabled services" |
+| `stores <name> [--from <box>]` | Rewrites the store host maps of the box (Magento: `<code>.<name>.localhost` per website or store with its own base URL) and reloads nginx. Without `--from` from the box database, which also gets the new base URLs. `--from <box>`: the store codes of another box, the database stays untouched, e.g. a box sharing the database of another one |
 | `up` / `down` | Start / stop the whole phpbox. `down` frees the ports and remembers running environments, `up` resumes them |
 | `list [--size] [--json]` | Environments and their status. `--size` adds the disk usage of `boxes/<name>` (`du`, about 0.5 s per box). `--json`: see "Public interface" |
 | `info <name> [--json]` | Addresses, credentials, platform, PHP version, disk size of `boxes/<name>`, volumes with size and containers with image and state |
@@ -98,7 +99,7 @@ SERVICES='opensearch:2.19.1 redis:7.4-alpine node:14-alpine'
 | `redis` | `redis:${REDIS_TAG:-7.2-alpine}` | `redis` | No disk persistence |
 | `valkey` | `valkey/valkey:${VALKEY_TAG:-8.1-alpine}` | `valkey` | Redis replacement |
 | `rabbitmq` | `rabbitmq:${RABBITMQ_TAG:-3.13-management-alpine}` | `rabbitmq` | Panel at the address from `phpbox info` (`guest` / `guest`). Requires a `-management` tag. Healthcheck: AMQP port 5672 open (`nc`, or bash `/dev/tcp` in non-Alpine tags), because `rabbitmq-diagnostics` starts an Erlang VM that takes seconds and several CPU cores on every check |
-| `opensearch` | `phpbox/opensearch-slim:${OPENSEARCH_TAG:-2.19.1}`, built from `opensearchproject/opensearch` | `search` | Disk watermarks disabled. Bundled plugins (security, ML, k-NN, alerting, SQL…) removed, only `SEARCH_PLUGINS` installed: the node starts in about 60% of the time. OpenSearch 1.x keeps the performance analyzer, which its entrypoint requires. See "Search plugins" |
+| `opensearch` | `phpbox/opensearch-slim:${OPENSEARCH_TAG:-2.19.1}`, built from `opensearchproject/opensearch` | `search` | Disk watermarks disabled. `indexing_pressure.memory.limit` 25% of the 512 MB heap (default 10%, about 51 MB): a full reindex of a large catalog, e.g. Elasticsuite with 70 000 products, got 429 `rejected_execution_exception`. Bundled plugins (security, ML, k-NN, alerting, SQL…) removed, only `SEARCH_PLUGINS` installed: the node starts in about 60% of the time. OpenSearch 1.x keeps the performance analyzer, which its entrypoint requires. See "Search plugins" |
 | `elasticsearch` | `phpbox/elasticsearch:${ELASTICSEARCH_TAG:-7.17.25}`, built from `elasticsearch` | `search` | Disk watermarks disabled, plugins from `SEARCH_PLUGINS`. See "Search plugins" |
 | `memcached` | `memcached:${MEMCACHED_TAG:-1.6-alpine}` | `memcached` | 256 MB |
 | `cron` | image and volumes of the `php` service (`extends`) | — | Runs the platform `P_CRON` every 60 s |
@@ -145,8 +146,8 @@ The list lives in `DISABLED_SERVICES` in the box `.env`. `compose()` gives each 
 | Rule | Reason |
 |---|---|
 | `web`, `php`, `db`, `loopback` cannot be disabled | Core containers of every box |
-| Services from `SERVICES` cannot be disabled | Use `service remove`, which also reconfigures the platform |
-| No `depends_on` on a disabled service | Compose refuses a dependency on a service with an inactive profile |
+| Services from `SERVICES` cannot be disabled, except the search engine from `SEARCH` | Use `service remove`, which also reconfigures the platform. The search engine cannot be removed, but a box that uses the search engine of another box can switch its own off |
+| No `depends_on` on a disabled service | Compose refuses a dependency on a service with an inactive profile. `php` depends on the services from `SERVICES`, so `.compose-disabled.yml` marks that dependency `required: false` |
 
 `phpbox service enable <name> <service>` removes it from the list and starts it when the box is running.
 

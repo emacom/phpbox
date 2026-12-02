@@ -182,6 +182,28 @@ cmd_start() {
   print_info
 }
 
+# Write the store host maps of a box from its database, or from the stores of another box without touching the database: cmd_stores <name> [--from <box>]
+cmd_stores() {
+  local name="" from="" a
+  while [[ $# -gt 0 ]]; do
+    a="$1"; shift
+    case "$a" in
+      --from) from="${1:-}"; shift || true; [[ -n "$from" ]] || die "--from needs a box name" ;;
+      -*) die "Unknown option: $a" ;;
+      *) name="$a" ;;
+    esac
+  done
+  load_env "$name"
+  declare -F p_stores >/dev/null || die "Platform '$PLATFORM' has no store hosts"
+  if [[ -n "$from" ]]; then
+    [[ "$from" != "$NAME" ]] || die "--from must name another box"
+    [[ -f "$BOXES_DIR/$from/.env" ]] || die "No box '$from'"
+  fi
+  p_stores "$from"
+  box_running "$NAME" && compose exec -T web nginx -s reload >/dev/null
+  ok "Store hosts of '$NAME': $(wc -l < "$BOXES_DIR/$NAME/nginx/hosts")"
+}
+
 # Add or remove a service of a box, apply it to the containers and let the platform reconfigure; disable and enable switch off any other compose service: cmd_service <add|remove|disable|enable> <name> <service[:tag]>
 cmd_service() {
   local action="${1:-}" service="${3:-}"
@@ -216,7 +238,7 @@ service_toggle() {
   [[ " web php db loopback " != *" $service "* ]] || die "'$service' is a core container of every box"
   if [[ "$action" == disable ]]; then
     [[ " $DISABLED_SERVICES " != *" $service "* ]] || die "Service '$service' of '$NAME' is already disabled"
-    has_service "$service" && die "'$service' is in SERVICES; use: phpbox service remove $NAME $service"
+    [[ "$service" == "$SEARCH" ]] || ! has_service "$service" || die "'$service' is in SERVICES; use: phpbox service remove $NAME $service"
     compose config --services 2>/dev/null | grep -qxF "$service" || die "No service '$service' in '$NAME'"
     compose rm -sf "$service" >/dev/null 2>&1 || true
     DISABLED_SERVICES="${DISABLED_SERVICES:+$DISABLED_SERVICES }$service"
@@ -362,7 +384,7 @@ for line in sys.stdin:
         out["shared"][f[0]] = f[1]
 print(json.dumps(out))' \
     add admin-path db-import-configure-only db-import-strip hooks hooks-post-load info-json info-volumes list-json \
-    nginx-includes platforms-json project-config search-plugins service service-disable start-wait
+    nginx-includes nginx-map-bucket platforms-json project-config search-plugins service service-disable service-disable-search start-wait stores-from
 }
 
 # Print the loaded box as JSON; the second argument is the output of compose ps --format json: box_json <running-projects> [containers-json]

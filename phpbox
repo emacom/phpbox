@@ -67,6 +67,7 @@ phpbox — local PHP shops and apps on Docker, with snapshots
   stop <name>                          stop one environment
   service add|remove <name> <svc>      add or remove a service and reconfigure the platform
   service disable|enable <name> <svc>  switch off / on another compose service of the box
+  stores <name> [--from <box>]         rewrite the store host maps (Magento)
   up|down                              start / stop phpbox (down remembers running environments)
   remove <name> [-y]                   remove environment with its database and files
   list [--size] [--json]               list environments (--size: disk usage, slower)
@@ -103,7 +104,7 @@ for b in docker rsync curl; do command -v "$b" >/dev/null || die "Missing progra
 cmd="${1:-help}"; shift || true
 update_notice
 case "$cmd" in
-  create|clone|add|copy|snapshot|reset|start|stop|up|down|remove|list|info|versions|shell|exec|db|logs|service|capabilities) "cmd_$cmd" "$@" ;;
+  create|clone|add|copy|snapshot|reset|start|stop|up|down|remove|list|info|versions|shell|exec|db|logs|service|stores|capabilities) "cmd_$cmd" "$@" ;;
   db-import) cmd_db_import "$@" ;;
   help|-h|--help) usage ;;
   *) usage; exit 1 ;;

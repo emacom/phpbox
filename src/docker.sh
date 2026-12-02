@@ -15,7 +15,13 @@ compose() {
   write_app_nginx
   if [[ -n "${DISABLED_SERVICES:-}" ]]; then
     f="$BOXES_DIR/$NAME/.compose-disabled.yml"
-    { echo "services:"; for s in $DISABLED_SERVICES; do printf '  %s:\n    profiles: ["phpbox-disabled"]\n' "$s"; done; } > "$f"
+    {
+      echo "services:"
+      for s in $DISABLED_SERVICES; do printf '  %s:\n    profiles: ["phpbox-disabled"]\n' "$s"; done
+      for s in $DISABLED_SERVICES; do
+        has_service "$s" && printf '  php:\n    depends_on:\n      %s:\n        condition: service_started\n        required: false\n' "$s"
+      done
+    } > "$f"
     files+=(-f "$f")
   fi
   ENV_DIR="$BOXES_DIR/$NAME" WWW_DIR="$WWW_DIR" CACHE_DIR="$CACHE_DIR" NGINX_CONF="$P_NGINX_CONF" \

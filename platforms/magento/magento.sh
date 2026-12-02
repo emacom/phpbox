@@ -372,6 +372,25 @@ _mage_store_hosts() {
     ORDER BY c.scope DESC, c.scope_id")
 }
 
+# Store host maps of the loaded box: from its database, or from the hosts file of another box with the hosts moved to this one: p_stores [<box>]
+p_stores() {
+  local from="${1:-}" dir="$BOXES_DIR/$NAME/nginx" type code url host
+  if [[ -z "$from" ]]; then
+    _mage_store_hosts "$(_mage_prefix)"
+    return
+  fi
+  mkdir -p "$dir"
+  : > "$dir/run_code.map"; : > "$dir/run_type.map"; : > "$dir/hosts"
+  [[ -f "$BOXES_DIR/$from/nginx/hosts" ]] || return 0
+  while read -r type code url; do
+    [[ -n "$code" ]] || continue
+    host="$(tr '_A-Z' '-a-z' <<<"$code").$SHOP_HOST"
+    printf '%s %s;\n' "$host" "$code" >> "$dir/run_code.map"
+    printf '%s %s;\n' "$host" "$type" >> "$dir/run_type.map"
+    printf '%s %s %s\n' "$type" "$code" "$(SHOP_HOST=$host shop_url)" >> "$dir/hosts"
+  done < "$BOXES_DIR/$from/nginx/hosts"
+}
+
 # Point a copied database at this environment's host: p_rehost <old-url>
 p_rehost() {
   local prefix

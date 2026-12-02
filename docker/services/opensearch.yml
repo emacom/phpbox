@@ -12,6 +12,7 @@ services:
       DISABLE_SECURITY_PLUGIN: "true"
       DISABLE_INSTALL_DEMO_CONFIG: "true"
       OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+      indexing_pressure.memory.limit: 25%
     volumes:
       - opensearch:/usr/share/opensearch/data
     networks:
