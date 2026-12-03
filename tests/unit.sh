@@ -294,6 +294,23 @@ eq "ADMIN_PATH sets the Magento admin path" "$(ADMIN_PATH=backend; load_platform
 printf "<?php\nreturn [\n  'backend' => [\n    'frontName' => 'panel_1'\n  ],\n];\n" > "$TMP/env.php"
 eq "_mage_env_frontname reads app/etc/env.php" "$(load_platform magento; _mage_env_frontname "$TMP/env.php")" "panel_1"
 eq "_mage_env_frontname without the file prints nothing" "$(load_platform magento; _mage_env_frontname "$TMP/none.php")" ""
+eq "_mage_key_args passes the only key" "$(load_platform magento; key=k1; args=(); eval "$(_mage_key_args)"; echo "${args[*]}")" "--key=k1"
+eq "_mage_key_args passes the last of rotated keys" "$(load_platform magento; key=$'k1\nk2'; args=(); eval "$(_mage_key_args)"; echo "${args[*]}")" "--key=k2"
+if php -r 'exit(0);' >/dev/null 2>&1; then
+  test_php() { command php "$@"; }
+elif docker image inspect php:8.4-cli >/dev/null 2>&1; then
+  test_php() { docker run --rm -i -e KEY -v "$PWD:$PWD" -w "$PWD" php:8.4-cli php "$@"; }
+fi
+if declare -F test_php >/dev/null; then
+  eq "_mage_env_fix restores every rotated key in app/etc/env.php" "$(
+    load_platform magento; mkdir -p "$TMP/key/app/etc"; cd "$TMP/key" || exit
+    printf "<?php\nreturn ['crypt' => ['key' => 'k2']];\n" > app/etc/env.php
+    php() { test_php "$@"; }
+    key=$'k1\nk2'; eval "$(_mage_env_fix)"; php -r '$c = include "app/etc/env.php"; echo json_encode([$c["crypt"]["key"], $c["MAGE_MODE"]]);'
+  )" '["k1\nk2","developer"]'
+else
+  skip "_mage_env_fix" "install php or: docker pull php:8.4-cli"
+fi
 eq "_mage_store_hosts rewrites every website and store, even when queries read stdin" "$(
   load_platform magento; NAME=hosts SHOP_HOST=hosts.localhost; mkdir -p "$PHPBOX_BOXES_DIR/hosts/nginx"
   db_exec() { if [[ "$*" == *SELECT* ]]; then printf 'websites\t1\tbase\nstores\t2\tde_store\n'; else cat >/dev/null; echo "$*" | grep -o "scope = '[a-z]*' AND scope_id = [0-9]*"; fi; }

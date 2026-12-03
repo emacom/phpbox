@@ -235,17 +235,16 @@ fi
 args=(--db-host=db --db-name="$DB_NAME" --db-user="$DB_USER" --db-password="$DB_PASS"
       --backend-frontname="$M_ADMIN")
 [[ -n "$M_PREFIX" ]] && args+=(--db-prefix="$M_PREFIX")
-[[ -n "$key" ]] && args+=(--key="$key")
 SH
+    _mage_key_args
     _mage_service_args
     cat <<'SH'
 if [[ "$(bin/magento setup:config:set --help)" == *--es-hosts* ]]; then
   args+=(--es-hosts=search:9200 --es-enable-ssl=0)
 fi
 bin/magento setup:config:set -n "${args[@]}"
-php -r '$f = "app/etc/env.php"; $c = include $f; $c["install"]["date"] ??= date("D, d M Y H:i:s O"); $c["MAGE_MODE"] = "developer";
-  file_put_contents($f, "<?php\nreturn " . var_export($c, true) . ";\n");'
 SH
+    _mage_env_fix
     cat "$M_DIR/icu-patch.sh"
     cat <<'SH'
 bin/magento setup:upgrade -n
@@ -259,6 +258,22 @@ SH
   } | php_run -e M_PREFIX="$prefix" -e M_ADMIN="$P_ADMIN_PATH" -e SERVICES="$(service_names)" || return 1
   compose exec -T web nginx -s reload
   if has_service varnish; then _mage_varnish add; fi
+}
+
+# Print a bash fragment appending to args --key with the last key of $key, which holds the keys of crypt/key one per line.
+_mage_key_args() {
+  cat <<'SH'
+[[ -n "$key" ]] && args+=(--key="${key##*$'\n'}")
+SH
+}
+
+# Print a bash fragment setting the install date, developer mode and every key of $key as crypt/key in app/etc/env.php.
+_mage_env_fix() {
+  cat <<'SH'
+KEY="$key" php -r '$f = "app/etc/env.php"; $c = include $f; $c["install"]["date"] ??= date("D, d M Y H:i:s O"); $c["MAGE_MODE"] = "developer";
+  if (getenv("KEY") != "") { $c["crypt"]["key"] = getenv("KEY"); }
+  file_put_contents($f, "<?php\nreturn " . var_export($c, true) . ";\n");'
+SH
 }
 
 # Print a bash fragment appending to args the setup:config:set options of Redis or Valkey and RabbitMQ from SERVICES.
