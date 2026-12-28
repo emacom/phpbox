@@ -417,6 +417,55 @@ p_rehost() {
   p_clear_cache
 }
 
+# Configure a worktree of the loaded box: hard links to the files git ignores (vendor/ only with the same composer.lock), env.php with its own cache prefix,
+# media of the main code, and an nginx server in nginx/wt-<worktree>.http.conf whose PHP gets CONFIG__* base URLs from nginx/wt-<worktree>.params: p_worktree <worktree> <url>
+p_worktree() {
+  local wt="$1" url="$2" root="/var/www/worktrees/$1" dir="$BOXES_DIR/$NAME/worktrees/$1" p conf params
+  log "Files ignored by git as hard links…"
+  while IFS= read -r p; do
+    p="${p%/}"
+    case "$p" in generated|generated/*|var|var/*|pub/media|pub/media/*|pub/static|pub/static/*|app/etc/env.php) continue ;; esac
+    if [[ -e "$dir/$p" ]] || { [[ "$p" == vendor ]] && ! cmp -s "$WWW_DIR/composer.lock" "$dir/composer.lock"; }; then continue; fi
+    mkdir -p "$(dirname "$dir/$p")"
+    cp -al "$WWW_DIR/$p" "$dir/$p"
+  done < <(git -C "$WWW_DIR" ls-files --others --ignored --exclude-standard --directory)
+  cp "$WWW_DIR/app/etc/env.php" "$dir/app/etc/env.php"
+  conf=$(sed -n 's#^include /var/www/html/\(.*\);$#\1#p' "$BOXES_DIR/$NAME/nginx/app.inc" | tr -d '[]')
+  [[ -n "$conf" && -f "$dir/$conf" ]] || die "No nginx configuration of the project in the worktree (nginx.conf.sample or .phpbox/nginx.conf)"
+  params=$(php_run -w "$root" -e MAIN_URL="$(shop_url)" -e WT_URL="$url" -e WT="$wt" <<'SH'
+set -euo pipefail
+mkdir -p pub/media generated var
+[[ -d vendor ]] || composer install -n >&2
+for f in /var/www/html/pub/media/*; do
+  if [[ -e "$f" && ! -e "pub/media/${f##*/}" ]]; then ln -s "$f" "pub/media/${f##*/}"; fi
+done
+php -r '$f = "app/etc/env.php"; $c = include $f;
+  $from = substr(getenv("MAIN_URL"), 5) . "/"; $to = substr(getenv("WT_URL"), 5) . "/";
+  $d = $c["db"]["connection"]["default"]; $p = $c["db"]["table_prefix"] ?? "";
+  $db = new PDO("mysql:host={$d["host"]};dbname={$d["dbname"]}", $d["username"], $d["password"]);
+  $rows = $db->query("SELECT c.scope, COALESCE(w.code, s.code) AS code, c.path, c.value FROM {$p}core_config_data c
+    LEFT JOIN {$p}store_website w ON c.scope = \"websites\" AND w.website_id = c.scope_id
+    LEFT JOIN {$p}store s ON c.scope = \"stores\" AND s.store_id = c.scope_id
+    WHERE c.path LIKE \"web/%secure/base%url\" AND c.value LIKE " . $db->quote("%$from%"))->fetchAll(PDO::FETCH_ASSOC);
+  foreach ($rows as $r) {
+    if ($r["scope"] !== "default" && !$r["code"]) { continue; }
+    $name = strtoupper(implode("__", ["CONFIG", $r["scope"], ...($r["scope"] === "default" ? [] : [$r["code"]]), str_replace("/", "__", $r["path"])]));
+    echo "fastcgi_param $name \"" . str_replace($from, $to, $r["value"]) . "\";\n";
+  }
+  foreach (["default", "page_cache"] as $k) {
+    if (isset($c["cache"]["frontend"][$k])) { $c["cache"]["frontend"][$k]["id_prefix"] = ($c["cache"]["frontend"][$k]["id_prefix"] ?? "") . "wt_" . getenv("WT") . "_"; }
+  }
+  file_put_contents($f, "<?php\nreturn " . var_export($c, true) . ";\n");'
+SH
+)
+  printf '%s\n' "$params" > "$BOXES_DIR/$NAME/nginx/wt-$wt.params"
+  {
+    printf 'server {\n    listen 80;\n    server_name %s;\n    set $MAGE_ROOT %s;\n    set $MAGE_MODE developer;\n' "$wt.$SHOP_HOST" "$root"
+    sed -E -e "s#^([[:space:]]*)include[[:space:]]+fastcgi_params;#&\n    \1include /etc/nginx/phpbox/wt-$wt.params;#" -e 's/^/    /' "$dir/$conf"
+    echo '}'
+  } > "$BOXES_DIR/$NAME/nginx/wt-$wt.http.conf"
+}
+
 p_snapshot_excludes() { echo "var/cache var/page_cache var/session var/log var/tmp var/view_preprocessed pub/static"; }
 
 p_clear_cache() {

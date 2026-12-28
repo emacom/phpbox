@@ -296,6 +296,53 @@ eq "_mage_env_frontname reads app/etc/env.php" "$(load_platform magento; _mage_e
 eq "_mage_env_frontname without the file prints nothing" "$(load_platform magento; _mage_env_frontname "$TMP/none.php")" ""
 eq "_mage_key_args passes the only key" "$(load_platform magento; key=k1; args=(); eval "$(_mage_key_args)"; echo "${args[*]}")" "--key=k1"
 eq "_mage_key_args passes the last of rotated keys" "$(load_platform magento; key=$'k1\nk2'; args=(); eval "$(_mage_key_args)"; echo "${args[*]}")" "--key=k2"
+eq "exec from a worktree runs in its folder" "$(
+  mkdir -p "$PHPBOX_BOXES_DIR/roundtrip/worktrees/wt-a/app"; cd "$PHPBOX_BOXES_DIR/roundtrip/worktrees/wt-a/app" || exit
+  compose() { echo "$*"; }; cmd_exec roundtrip bin/magento cache:flush
+)" "exec -T -w /var/www/worktrees/wt-a/app php bin/magento cache:flush"
+rm -rf "$PHPBOX_BOXES_DIR/roundtrip/worktrees"
+check_fails "worktree rejects a name with capitals" bash -c "source '$ROOT_DIR/phpbox'; cmd_worktree add roundtrip Bad"
+check_fails "worktree add needs a platform that supports it" bash -c "source '$ROOT_DIR/phpbox'; cmd_worktree add roundtrip wt-b"
+WTM="$PHPBOX_BOXES_DIR/wtm"
+mkdir -p "$WTM/wtm/app/etc" "$WTM/wtm/vendor/acme" "$WTM/nginx"
+printf 'NAME=wtm\nPLATFORM=magento\nSHOP_HOST=wtm.localhost\nHTTPS_PORT=443\n' > "$WTM/.env"
+printf 'website base_ua https://base-ua.wtm.localhost\n' > "$WTM/nginx/hosts"
+printf 'include /var/www/html/nginx.conf.sampl[e];\n' > "$WTM/nginx/app.inc"
+printf '{}\n' > "$WTM/wtm/composer.lock"
+printf 'location ~ \\.php$ {\n    include fastcgi_params;\n}\n' > "$WTM/wtm/nginx.conf.sample"
+printf '<?php return [];\n' > "$WTM/wtm/app/etc/config.php"
+printf 'vendor/\nbin/\napp/etc/env.php\n' > "$WTM/wtm/.gitignore"
+mkdir -p "$WTM/wtm/bin" && printf 'run\n' > "$WTM/wtm/bin/magento"
+printf '<?php return [];\n' > "$WTM/wtm/app/etc/env.php"
+printf 'x\n' > "$WTM/wtm/vendor/acme/lib.php"
+git -C "$WTM/wtm" init -q -b master && git -C "$WTM/wtm" add -A && git -C "$WTM/wtm" -c user.name=t -c user.email=t@t commit -qm init
+check_fails "worktree add rejects a store host" bash -c "source '$ROOT_DIR/phpbox'; cmd_worktree add wtm base-ua"
+wt_mocks() { box_up() { :; }; compose() { :; }; php_run() { cat >/dev/null; echo 'fastcgi_param CONFIG__DEFAULT__WEB__SECURE__BASE_URL "https://task-a.wtm.localhost/";'; }; }
+eq "worktree add makes the branch, hard links to ignored files, mount and nginx server with base URL params" "$(
+  wt_mocks; cmd_worktree add wtm task-a >/dev/null
+  d="$WTM/worktrees/task-a"
+  echo "$(git -C "$d" branch --show-current)|$(stat -c %h "$d/vendor/acme/lib.php")|$(stat -c %h "$d/bin/magento")|$(test -f "$d/app/etc/env.php" && echo env)|$(grep -c worktrees "$WTM/compose.worktrees.yml")"
+  cat "$WTM/nginx/wt-task-a.http.conf" "$WTM/nginx/wt-task-a.params"
+)" "task-a|2|2|env|2
+server {
+    listen 80;
+    server_name task-a.wtm.localhost;
+    set \$MAGE_ROOT /var/www/worktrees/task-a;
+    set \$MAGE_MODE developer;
+    location ~ \.php\$ {
+        include fastcgi_params;
+        include /etc/nginx/phpbox/wt-task-a.params;
+    }
+}
+fastcgi_param CONFIG__DEFAULT__WEB__SECURE__BASE_URL \"https://task-a.wtm.localhost/\";"
+contains "worktree list shows branch and address" "$(cmd_worktree list wtm)" "https://task-a.wtm.localhost"
+printf 'change\n' > "$WTM/worktrees/task-a/new.txt"
+check_fails "worktree remove refuses uncommitted changes" bash -c "source '$ROOT_DIR/phpbox'; compose() { :; }; cmd_worktree remove wtm task-a"
+eq "worktree remove -y deletes the folder, nginx server and merged branch" "$(
+  compose() { :; }; cmd_worktree remove wtm task-a -y >/dev/null
+  echo "$(test -e "$WTM/worktrees/task-a" && echo dir)|$(test -e "$WTM/nginx/wt-task-a.http.conf" && echo conf)|$(git -C "$WTM/wtm" branch --list task-a)|$(cat "$WTM/wtm/vendor/acme/lib.php")"
+)" "|||x"
+rm -rf "$WTM"
 if php -r 'exit(0);' >/dev/null 2>&1; then
   test_php() { command php "$@"; }
 elif docker image inspect php:8.4-cli >/dev/null 2>&1; then

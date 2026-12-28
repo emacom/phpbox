@@ -69,7 +69,10 @@ Addresses and credentials: `phpbox info <name>`.
 | `info <name> [--json]` | Addresses, credentials, platform, PHP version, disk size of `boxes/<name>`, volumes with size and containers with image and state |
 | `capabilities` | Features of this phpbox as JSON, for scripts and plugins |
 | `shell <name> [service]` | Bash in the PHP container (your UID, `composer`, `wp` in PATH) or in the given service, e.g. `node` |
-| `exec <name> [--service S] <command...>` | Command in the PHP container (or service `S`) without a TTY, in `/var/www/html`. For scripts and agents, e.g. `phpbox exec shop bin/magento cache:flush` |
+| `exec <name> [--service S] <command...>` | Command in the PHP container (or service `S`) without a TTY, in `/var/www/html`, or in the matching folder of a worktree when run from one. For scripts and agents, e.g. `phpbox exec shop bin/magento cache:flush` |
+| `worktree add <name> <wt> [--from REF]` | Code on its own branch and host `<wt>.<name>.localhost`, in the same containers and database (Magento). See "Worktrees" |
+| `worktree remove <name> <wt> [-y]` | Removes the worktree, its host and its branch when merged. Uncommitted changes need `-y` |
+| `worktree list <name>` | Worktrees with branch, address and number of changed files |
 | `db <name>` | MariaDB console |
 | `logs <name>` | Container logs |
 | `remove <name> [-y]` | Removes the environment with its database and files |
@@ -237,6 +240,34 @@ phpbox copy m249 m249-a
 | Files | `rsync` of the box code without paths from `p_snapshot_excludes` |
 | Addresses | Platform `p_rehost <old-url>` |
 | Snapshot | New, with the state after the copy |
+
+## Worktrees
+
+`worktree add` gives a second agent its own code and shop address in seconds, without a database copy. Use `copy` for tasks that change the database schema or data patches.
+
+```bash
+phpbox worktree add hydrotermo task-a            # branch task-a from HEAD of the box code
+phpbox worktree add hydrotermo task-b --from origin/master
+```
+
+| Step | Mechanism |
+|---|---|
+| Code | `git worktree` in `boxes/<name>/worktrees/<wt>`, branch `<wt>`, an existing branch is checked out |
+| Files ignored by git | Hard links to the box files: `vendor/` (only with the same `composer.lock`, else `composer install`), `bin/`, `pub/index.php`, `lib/web`… Without `generated/`, `var/`, `pub/static`, `pub/media`, `app/etc/env.php`. An edit of a linked file changes it in the box too |
+| Containers | `boxes/<name>/compose.worktrees.yml` mounts `worktrees/` in `web` and `php` as `/var/www/worktrees`, written once |
+| `app/etc/env.php` | Copy with `wt_<wt>_` added to the cache `id_prefix` |
+| Addresses | `boxes/<name>/nginx/wt-<wt>.params`: `fastcgi_param CONFIG__<SCOPE>__…__BASE_URL` for every `base_url` that points at the box host. Magento reads them from `$_ENV`. The `system` section of `env.php` is not used, because Magento imports it into the shared database (`app:config:import`) |
+| `pub/media` | Links to the folders of the box media |
+| nginx | `boxes/<name>/nginx/wt-<wt>.http.conf`: server `<wt>.<name>.localhost` with the project `nginx.conf.sample` of the worktree and the `.params` file after every `include fastcgi_params` |
+
+| Shared with the box | Consequence |
+|---|---|
+| Database | `setup:upgrade` and data patches of one branch change it for all |
+| Cron | Runs in the box code only |
+| CLI | `bin/magento` in the worktree builds URLs with the box host; only web requests get the `.params` |
+| Store hosts | The worktree serves the default store; other websites keep their `<code>.<name>.localhost` hosts. A worktree name equal to a store host is rejected |
+
+`phpbox exec <name> ...` run from inside a worktree executes in that worktree, so agents use the usual commands.
 
 ## Existing project directory
 

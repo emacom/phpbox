@@ -76,6 +76,9 @@ phpbox — local PHP shops and apps on Docker, with snapshots
   versions <platform>                  available versions
   shell <name> [service]               shell in the PHP (or given service) container
   exec <name> [--service S] <cmd...>   run a command in the PHP (or given service) container, no TTY
+  worktree add <name> <wt> [--from REF]  code on its own branch and host, same containers and database (Magento)
+  worktree remove <name> <wt> [-y]     remove a worktree, its host and its branch when merged
+  worktree list <name>                 worktrees with branch, address and changed files
   db <name>                            MariaDB console
   logs <name>                          container logs
 
@@ -104,7 +107,7 @@ for b in docker rsync curl; do command -v "$b" >/dev/null || die "Missing progra
 cmd="${1:-help}"; shift || true
 update_notice
 case "$cmd" in
-  create|clone|add|copy|snapshot|reset|start|stop|up|down|remove|list|info|versions|shell|exec|db|logs|service|stores|capabilities) "cmd_$cmd" "$@" ;;
+  create|clone|add|copy|snapshot|reset|start|stop|up|down|remove|list|info|versions|shell|exec|db|logs|service|stores|worktree|capabilities) "cmd_$cmd" "$@" ;;
   db-import) cmd_db_import "$@" ;;
   help|-h|--help) usage ;;
   *) usage; exit 1 ;;

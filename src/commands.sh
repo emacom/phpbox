@@ -428,13 +428,106 @@ cmd_versions() { [[ -n "${1:-}" ]] || die "Usage: phpbox versions <platform> ($(
 # Open a shell in the php or the given service container: cmd_shell <name> [service]
 cmd_shell() { load_env "${1:-}"; compose exec "${2:-php}" sh -c 'command -v bash >/dev/null && exec bash || exec sh'; }
 
-# Run a command in the php or the given service container without a TTY: cmd_exec <name> [--service S] <command...>
+# Run a command in the php or the given service container without a TTY, in the matching folder of a worktree when run from one: cmd_exec <name> [--service S] <command...>
 cmd_exec() {
-  local service=php
+  local service=php workdir=() wt_root
   load_env "${1:-}"; shift
   [[ "${1:-}" == --service ]] && { service="${2:-}"; shift $(($# < 2 ? $# : 2)); }
   [[ -n "$service" && $# -gt 0 ]] || die "Usage: phpbox exec <name> [--service S] <command...>"
-  compose exec -T "$service" "$@"
+  wt_root="$BOXES_DIR/$NAME/worktrees/"
+  if [[ "$service" == php && "$PWD/" == "$wt_root"?* ]]; then
+    workdir=(-w "/var/www/worktrees/${PWD#"$wt_root"}")
+  fi
+  compose exec -T "${workdir[@]}" "$service" "$@"
+}
+
+# Worktrees of a box: code on its own branch and host, in the same containers and database: cmd_worktree <add|remove|list> <name> [<worktree>] [--from REF] [-y]
+cmd_worktree() {
+  local action="${1:-}" wt="" from=HEAD yes=0 a
+  [[ " add remove list " == *" $action "* && -n "$action" ]] \
+    || die "Usage: phpbox worktree <add|remove|list> <name> [<worktree>] [--from REF] [-y]"
+  load_env "${2:-}"; shift 2
+  while [[ $# -gt 0 ]]; do
+    a="$1"; shift
+    case "$a" in
+      --from) from="${1:-}"; shift || true; [[ -n "$from" ]] || die "--from needs a git ref" ;;
+      -y) yes=1 ;;
+      -*) die "Unknown option: $a" ;;
+      *) wt="$a" ;;
+    esac
+  done
+  case "$action" in
+    add) worktree_add "$wt" "$from" ;;
+    remove) worktree_remove "$wt" "$yes" ;;
+    list) worktree_list ;;
+  esac
+}
+
+# Create a worktree of the loaded box, mount it in web and php and let the platform configure it: worktree_add <worktree> <ref>
+worktree_add() {
+  local wt="$1" from="$2" dir="$BOXES_DIR/$NAME/worktrees/$1" host="$1.$SHOP_HOST" url
+  [[ "$wt" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "Worktree name: lowercase letters, digits and hyphens"
+  declare -F p_worktree >/dev/null || die "Platform '$PLATFORM' does not support worktrees"
+  git -C "$WWW_DIR" rev-parse --git-dir >/dev/null 2>&1 || die "The code of '$NAME' is not a git repository"
+  [[ ! -e "$dir" ]] || die "Worktree '$wt' already exists: $dir"
+  url=$(SHOP_HOST="$host" shop_url)
+  if grep -q " $url\$" "$BOXES_DIR/$NAME/nginx/hosts" 2>/dev/null; then die "'$host' is a store host of '$NAME'"; fi
+  log "git worktree '$wt' from $from…"
+  if git -C "$WWW_DIR" show-ref --verify --quiet "refs/heads/$wt"; then
+    git -C "$WWW_DIR" worktree add "$dir" "$wt"
+  else
+    git -C "$WWW_DIR" worktree add -b "$wt" "$dir" "$from"
+  fi
+  worktree_mount
+  box_up
+  p_worktree "$wt" "$url"
+  compose exec -T web nginx -s reload
+  ok "Worktree '$wt' of '$NAME'"
+  printf '  Code:   %s  (branch %s)\n  Shop:   %s\n  Shared: database %s and services of %s\n' "$dir" "$wt" "$url" "$DB_NAME" "$NAME"
+}
+
+# Write boxes/<name>/compose.worktrees.yml, which mounts boxes/<name>/worktrees in web and php, once.
+worktree_mount() {
+  local f="$BOXES_DIR/$NAME/compose.worktrees.yml"
+  [[ -f "$f" ]] && return 0
+  mkdir -p "$BOXES_DIR/$NAME/worktrees"
+  cat > "$f" <<'YML'
+services:
+  web:
+    volumes:
+      - ${ENV_DIR}/worktrees:/var/www/worktrees:ro
+  php:
+    volumes:
+      - ${ENV_DIR}/worktrees:/var/www/worktrees
+YML
+}
+
+# Remove a worktree of the loaded box with its nginx server, and its branch when merged: worktree_remove <worktree> <yes 0|1>
+worktree_remove() {
+  local wt="$1" yes="$2" dir="$BOXES_DIR/$NAME/worktrees/$1"
+  [[ -n "$wt" && -d "$dir" ]] || die "Worktree '$wt' of '$NAME' does not exist (phpbox worktree list $NAME)"
+  [[ "$yes" == 1 || -z "$(git -C "$dir" status --porcelain)" ]] || die "Worktree '$wt' has uncommitted changes; commit them or add -y"
+  git -C "$WWW_DIR" worktree remove --force "$dir" 2>/dev/null || true
+  rm -rf "$dir"
+  git -C "$WWW_DIR" worktree prune
+  rm -f "$BOXES_DIR/$NAME/nginx/wt-$wt.http.conf" "$BOXES_DIR/$NAME/nginx/wt-$wt.params"
+  compose exec -T web nginx -s reload 2>/dev/null || true
+  if git -C "$WWW_DIR" branch -d "$wt" >/dev/null 2>&1; then
+    ok "Removed worktree '$wt' and its merged branch"
+  else
+    ok "Removed worktree '$wt'; branch '$wt' kept"
+  fi
+}
+
+# Print the worktrees of the loaded box with branch, address and the number of changed files.
+worktree_list() {
+  local dir wt
+  for dir in "$BOXES_DIR/$NAME"/worktrees/*/; do
+    [[ -d "$dir" ]] || continue
+    wt=$(basename "$dir")
+    printf '%-20s %-30s %s  (%s changed)\n' "$wt" "$(git -C "$dir" branch --show-current)" \
+      "$(SHOP_HOST="$wt.$SHOP_HOST" shop_url)" "$(git -C "$dir" status --porcelain | wc -l)"
+  done
 }
 
 # Open the MariaDB console of a box: cmd_db <name>
