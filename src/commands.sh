@@ -505,8 +505,9 @@ YML
 # Remove a worktree of the loaded box with its nginx server, and its branch when merged: worktree_remove <worktree> <yes 0|1>
 worktree_remove() {
   local wt="$1" yes="$2" dir="$BOXES_DIR/$NAME/worktrees/$1"
-  [[ -n "$wt" && -d "$dir" ]] || die "Worktree '$wt' of '$NAME' does not exist (phpbox worktree list $NAME)"
-  [[ "$yes" == 1 || -z "$(git -C "$dir" status --porcelain)" ]] || die "Worktree '$wt' has uncommitted changes; commit them or add -y"
+  [[ -n "$wt" && ( -d "$dir" || -f "$BOXES_DIR/$NAME/nginx/wt-$wt.http.conf" ) ]] \
+    || die "Worktree '$wt' of '$NAME' does not exist (phpbox worktree list $NAME)"
+  [[ "$yes" == 1 || ! -d "$dir" || -z "$(git -C "$dir" status --porcelain)" ]] || die "Worktree '$wt' has uncommitted changes; commit them or add -y"
   git -C "$WWW_DIR" worktree remove --force "$dir" 2>/dev/null || true
   rm -rf "$dir"
   git -C "$WWW_DIR" worktree prune
