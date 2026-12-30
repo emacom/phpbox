@@ -458,12 +458,25 @@ php -r '$f = "app/etc/env.php"; $c = include $f;
   file_put_contents($f, "<?php\nreturn " . var_export($c, true) . ";\n");'
 SH
 )
+  _mage_exclude_links "$dir"
   printf '%s\n' "$params" > "$BOXES_DIR/$NAME/nginx/wt-$wt.params"
   {
     printf 'server {\n    listen 80;\n    server_name %s;\n    set $MAGE_ROOT %s;\n    set $MAGE_MODE developer;\n' "$wt.$SHOP_HOST" "$root"
     sed -E -e "s#^([[:space:]]*)include[[:space:]]+fastcgi_params;#&\n    \1include /etc/nginx/phpbox/wt-$wt.params;#" -e 's/^/    /' "$dir/$conf"
     echo '}'
   } > "$BOXES_DIR/$NAME/nginx/wt-$wt.http.conf"
+}
+
+# Add the media links of a worktree to the local exclude file of its repository, so they never count as changes: _mage_exclude_links <worktree folder>
+_mage_exclude_links() {
+  local dir="$1" exclude link entry
+  exclude=$(git -C "$dir" rev-parse --path-format=absolute --git-path info/exclude) || return 0
+  mkdir -p "$(dirname "$exclude")"
+  for link in "$dir"/pub/media/*; do
+    [[ -L "$link" ]] || continue
+    entry="/pub/media/${link##*/}"
+    grep -qxF "$entry" "$exclude" 2>/dev/null || printf '%s\n' "$entry" >> "$exclude"
+  done
 }
 
 p_snapshot_excludes() { echo "var/cache var/page_cache var/session var/log var/tmp var/view_preprocessed pub/static"; }

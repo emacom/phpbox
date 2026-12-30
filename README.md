@@ -257,7 +257,7 @@ phpbox worktree add hydrotermo task-b --from origin/master
 | Containers | `boxes/<name>/compose.worktrees.yml` mounts `worktrees/` in `web` and `php` as `/var/www/worktrees`, written once |
 | `app/etc/env.php` | Copy with `wt_<wt>_` added to the cache `id_prefix` |
 | Addresses | `boxes/<name>/nginx/wt-<wt>.params`: `fastcgi_param CONFIG__<SCOPE>__…__BASE_URL` for every `base_url` that points at the box host. Magento reads them from `$_ENV`. The `system` section of `env.php` is not used, because Magento imports it into the shared database (`app:config:import`) |
-| `pub/media` | Links to the folders of the box media |
+| `pub/media` | Links to the folders of the box media, listed in the local `info/exclude` of the repository so they do not count as changes |
 | nginx | `boxes/<name>/nginx/wt-<wt>.http.conf`: server `<wt>.<name>.localhost` with the project `nginx.conf.sample` of the worktree and the `.params` file after every `include fastcgi_params` |
 
 | Shared with the box | Consequence |

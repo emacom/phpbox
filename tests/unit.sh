@@ -316,6 +316,14 @@ mkdir -p "$WTM/wtm/bin" && printf 'run\n' > "$WTM/wtm/bin/magento"
 printf '<?php return [];\n' > "$WTM/wtm/app/etc/env.php"
 printf 'x\n' > "$WTM/wtm/vendor/acme/lib.php"
 git -C "$WTM/wtm" init -q -b master && git -C "$WTM/wtm" add -A && git -C "$WTM/wtm" -c user.name=t -c user.email=t@t commit -qm init
+eq "_mage_exclude_links hides media links from git status" "$(
+  load_platform magento; d="$TMP/excl"; mkdir -p "$d/pub/media" "$TMP/excl-media/catalog"
+  git -C "$d" init -q -b main && git -C "$d" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+  printf 'pub/media/catalog/\n' > "$d/.gitignore"; git -C "$d" add .gitignore; git -C "$d" -c user.name=t -c user.email=t@t commit -q -m ignore
+  ln -s "$TMP/excl-media/catalog" "$d/pub/media/catalog"
+  before=$(git -C "$d" status --porcelain | wc -l); _mage_exclude_links "$d"; _mage_exclude_links "$d"
+  echo "$before|$(git -C "$d" status --porcelain | wc -l)|$(grep -c catalog "$d/.git/info/exclude")"
+)" "1|0|1"
 check_fails "worktree add rejects a store host" bash -c "source '$ROOT_DIR/phpbox'; cmd_worktree add wtm base-ua"
 wt_mocks() { box_up() { :; }; compose() { :; }; php_run() { cat >/dev/null; echo 'fastcgi_param CONFIG__DEFAULT__WEB__SECURE__BASE_URL "https://task-a.wtm.localhost/";'; }; }
 eq "worktree add makes the branch, hard links to ignored files, mount and nginx server with base URL params" "$(
